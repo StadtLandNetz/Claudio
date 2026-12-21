@@ -620,7 +620,7 @@
 					<span>{i.t('repo.envLabel')}</span>
 					<input type="text" name="deploymentEnvironment" value={data.automation.deploymentEnvironment ?? ''} list="environments" placeholder={data.suggestedEnvironment ?? (gitlab ? 'review' : 'Preview')} />
 					<datalist id="environments">
-						{#each data.environments as env (env)}<option value={env}></option>{/each}
+						{#each data.environments as env}<option value={env}></option>{/each}
 					</datalist>
 					<small>
 						{i.t('repo.envHint')}{#if gitlab}{i.t('repo.envHintGitlab')}{/if}
