@@ -163,4 +163,11 @@ describe("GitLab commit status and deployments", () => {
     expect(await forge.findPreviewDeployment(repo, { sha: "head", number: 17, environment: "review" })).toMatchObject({ url: "https://old.example.test", exact: false });
     expect(await forge.findPreviewDeployment(repo, { sha: "prod" })).toBeNull();
   });
+
+  it("lists an environment that is also a folder once", async () => {
+    const { forge } = fakeGitlab({
+      "GET /projects/42/environments": { body: ["production/eu", "production", "review/1-x", "review/2-y", "staging"].map((name) => ({ name })) },
+    });
+    expect(await forge.listEnvironmentNames(repo)).toEqual(["production", "review", "staging"]);
+  });
 });

@@ -447,11 +447,11 @@ export class GitlabForge implements Forge {
     return [...score.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   }
 
-  /** Environment folders first (review), then the single environments. */
+  /** Environment folders first (review), then the single environments; a name that is both (production, production/eu) once. */
   async listEnvironmentNames(repo: RepoRef): Promise<string[]> {
     const names = (await this.environments(repo)).map((e) => e.name);
-    const folders = [...new Set(names.filter((n) => n.includes("/")).map((n) => n.split("/")[0]!))];
-    return [...folders, ...names.filter((n) => !n.includes("/"))];
+    const folders = names.filter((n) => n.includes("/")).map((n) => n.split("/")[0]!);
+    return [...new Set([...folders, ...names.filter((n) => !n.includes("/"))])];
   }
 
   private environments(repo: RepoRef): Promise<GlEnvironment[]> {
