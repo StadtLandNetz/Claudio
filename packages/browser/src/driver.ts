@@ -3,6 +3,7 @@ import type { ViewportEmulation } from "./viewport.js";
 import type { Browser, BrowserContext, Page } from "playwright";
 import type { DriverName } from "@claudio/core";
 import type { CaptureBuffer } from "./capture.js";
+import type { TraceRecorder } from "./trace-recorder.js";
 
 /** Structurally compatible with the Agent SDK's McpStdioServerConfig. */
 export type StdioServerSpec = {
@@ -23,6 +24,8 @@ export type BrowserAttachment = {
   activePage(): Page | undefined;
   /** Desktop or phone emulation of all pages. */
   viewport?: ViewportEmulation;
+  /** The trace of the run, interrupted during logins. */
+  trace?: TraceRecorder;
 };
 
 export type DriverSession = {

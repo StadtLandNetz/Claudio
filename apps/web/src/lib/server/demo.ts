@@ -18,10 +18,11 @@ export async function createDemoRepo(db: Db, userId: number): Promise<void> {
 	await updateRepoSettings(db, repo.id, {
 		notes: 'Demo-Dispositionsapp. Rollen: Disponent (legt Fahrten an), Admin. Datum im Format JJJJ-MM-TT.',
 		extraAllowedHosts: [],
+		testInstanceHosts: [],
 		dataConfirmed: true,
 		defaultInstanceUrl: DEMO_URL
 	});
-	const base = { loginPath: '/login', successUrlContains: '/dashboard', recipe: null };
+	const base = { loginPath: '/login', successUrlContains: '/dashboard', recipe: null, hosts: [] };
 	await saveRole(db, repo.id, { ...base, name: 'dispatcher', description: 'Disponent', username: 'dispo@example.test', password: 'dispo' });
 	await saveRole(db, repo.id, { ...base, name: 'admin', description: 'Administrator', username: 'admin@example.test', password: 'admin' });
 }

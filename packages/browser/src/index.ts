@@ -4,6 +4,7 @@ export * from "./chrome-driver.js";
 export * from "./capture.js";
 export * from "./run-store.js";
 export * from "./login.js";
+export * from "./secrets.js";
 export * from "./live-view.js";
 export * from "./viewport.js";
 export * from "./steps.js";

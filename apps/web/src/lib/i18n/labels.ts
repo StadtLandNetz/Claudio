@@ -1,4 +1,4 @@
-import type { Severity, Strictness, Verdict } from '@claudio/core';
+import type { ReviewScope, Severity, Strictness, Verdict } from '@claudio/core';
 import type { Locale } from './index.js';
 
 /** Display names of stored values (statuses, tiers, categories), per language. */
@@ -9,6 +9,7 @@ export type Labels = {
 	category: Record<string, string>;
 	ac: Record<string, string>;
 	recheck: Record<string, string>;
+	scope: Record<ReviewScope, string>;
 	strictness: Record<Strictness, string>;
 	budget: Record<string, string>;
 	analysisBudget: Record<string, string>;
@@ -32,7 +33,7 @@ const de: Labels = {
 		failed: 'Fehlgeschlagen',
 		aborted: 'Abgebrochen'
 	},
-	verdict: { approve: 'Abnahme empfohlen', request_changes: 'Änderungen nötig', inconclusive: 'Kein Urteil' },
+	verdict: { approve: 'Abnahme empfohlen', request_changes: 'Änderungen nötig', inconclusive: 'Review unvollständig' },
 	severity: { blocker: 'Blocker', major: 'Major', minor: 'Minor', suggestion: 'Vorschlag' },
 	category: {
 		acceptance: 'Akzeptanzkriterium',
@@ -47,6 +48,7 @@ const de: Labels = {
 	},
 	ac: { passed: 'Erfüllt', failed: 'Nicht erfüllt', blocked: 'Blockiert', not_testable: 'Nicht testbar' },
 	recheck: { fixed: 'Behoben', still_open: 'Weiterhin offen', not_rechecked: 'Nicht erneut geprüft' },
+	scope: { criteria: 'Nur Kriterien', regression: 'Kriterien und Regressionen', full: 'Kriterien, Regressionen, UX' },
 	strictness: { lenient: 'Nachsichtig (nur Blocker blockieren)', normal: 'Normal (ab Major)', strict: 'Streng (ab Minor)' },
 	budget: { quick: 'Schnell (bis 2 USD)', standard: 'Standard (bis 8 USD)', thorough: 'Gründlich (bis 25 USD)' },
 	analysisBudget: { quick: 'Schnell (bis 4 USD)', standard: 'Standard (bis 15 USD)', thorough: 'Gründlich (bis 40 USD)' },
@@ -79,7 +81,7 @@ const en: Labels = {
 		failed: 'Failed',
 		aborted: 'Cancelled'
 	},
-	verdict: { approve: 'Approval recommended', request_changes: 'Changes needed', inconclusive: 'No verdict' },
+	verdict: { approve: 'Approval recommended', request_changes: 'Changes needed', inconclusive: 'Review incomplete' },
 	severity: { blocker: 'Blocker', major: 'Major', minor: 'Minor', suggestion: 'Suggestion' },
 	category: {
 		acceptance: 'Acceptance criterion',
@@ -94,6 +96,7 @@ const en: Labels = {
 	},
 	ac: { passed: 'Met', failed: 'Not met', blocked: 'Blocked', not_testable: 'Not testable' },
 	recheck: { fixed: 'Fixed', still_open: 'Still open', not_rechecked: 'Not re-checked' },
+	scope: { criteria: 'Criteria only', regression: 'Criteria and regressions', full: 'Criteria, regressions, UX' },
 	strictness: { lenient: 'Lenient (only blockers block)', normal: 'Normal (major and above)', strict: 'Strict (minor and above)' },
 	budget: { quick: 'Quick (up to 2 USD)', standard: 'Standard (up to 8 USD)', thorough: 'Thorough (up to 25 USD)' },
 	analysisBudget: { quick: 'Quick (up to 4 USD)', standard: 'Standard (up to 15 USD)', thorough: 'Thorough (up to 40 USD)' },

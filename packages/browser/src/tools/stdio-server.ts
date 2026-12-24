@@ -14,7 +14,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { chromium } from "playwright";
 import { z } from "zod";
 import { resolve } from "node:path";
-import { newRunId } from "@claudio/core";
+import { newRunId, rolesForInstance } from "@claudio/core";
 import { loadRepoConfig } from "@claudio/core/config-file";
 import { CaptureBuffer } from "../capture.js";
 import type { BrowserAttachment } from "../driver.js";
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
     store: new RunStore(runDir),
     attachment,
     instanceUrl,
-    roles: config?.roles ?? {},
+    roles: rolesForInstance(config?.roles ?? {}, instanceUrl).roles,
     driver,
   };
 

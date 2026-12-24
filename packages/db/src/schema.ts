@@ -11,6 +11,7 @@ import type {
   LoginStep,
   ReviewReport,
   ReviewRequest,
+  ReviewScope,
   TestRunReport,
   TestRunRequest,
   TestStep,
@@ -97,6 +98,8 @@ export const repos = mysqlTable(
     defaultBranch: varchar("default_branch", { length: 200 }),
     notes: text("notes"),
     extraAllowedHosts: json("extra_allowed_hosts").$type<string[]>().notNull().$defaultFn(() => []),
+    /** Host patterns of instances that exist only for tests. Null: none. */
+    testInstanceHosts: json("test_instance_hosts").$type<string[] | null>(),
     /** Confirmation that review instances only hold synthetic data (screenshots go to Anthropic). */
     dataConfirmed: boolean("data_confirmed").notNull().default(false),
     defaultInstanceUrl: varchar("default_instance_url", { length: 500 }),
@@ -158,6 +161,12 @@ export type AutoReviewDefaults = {
   followUp?: boolean;
   /** Where automatic reviews check the app (default desktop). */
   viewports?: ("desktop" | "mobile")[];
+  /** What automatic reviews check (default: criteria, regressions and UX). */
+  scope?: ReviewScope;
+  /** Automatic reviews ask nobody (default off). */
+  unattended?: boolean;
+  /** The instances run a later state than the pull request (default off). */
+  laterState?: boolean;
 };
 
 export type Lesson = { text: string; reviewId: number; findingId: string; by: string; at: string };
@@ -174,6 +183,8 @@ export const repoRoles = mysqlTable(
     loginPath: varchar("login_path", { length: 300 }).notNull().default("/login"),
     successUrlContains: varchar("success_url_contains", { length: 300 }),
     recipe: json("recipe").$type<LoginStep[] | null>(),
+    /** Host patterns of the instances the role is valid for. Null or empty: all. */
+    hosts: json("hosts").$type<string[] | null>(),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("repo_roles_repo_name_idx").on(t.repoId, t.name)],

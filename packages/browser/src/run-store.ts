@@ -7,6 +7,7 @@ import {
   RecheckSchema,
   TestProposalSchema,
   TodoItemSchema,
+  criterionKey,
   nowIso,
   type AcceptanceCriterionResult,
   type Evidence,
@@ -73,12 +74,13 @@ export class RunStore {
     return ev;
   }
 
+  /** Numbered results in the order of the criteria, the others after them as they were recorded. */
   acResults(): AcceptanceCriterionResult[] {
-    return this.readJson("acceptance.json", AcceptanceCriterionResultSchema);
+    return this.readJson("acceptance.json", AcceptanceCriterionResultSchema).sort((a, b) => (a.number ?? Number.MAX_SAFE_INTEGER) - (b.number ?? Number.MAX_SAFE_INTEGER));
   }
 
   recordAcResult(input: Omit<AcceptanceCriterionResult, "createdAt">): AcceptanceCriterionResult {
-    const existing = this.acResults().filter((a) => a.criterion !== input.criterion);
+    const existing = this.acResults().filter((a) => (a.number && input.number ? a.number !== input.number : criterionKey(a.criterion) !== criterionKey(input.criterion)));
     const result: AcceptanceCriterionResult = { ...input, createdAt: nowIso() };
     this.writeJson("acceptance.json", [...existing, result]);
     return result;

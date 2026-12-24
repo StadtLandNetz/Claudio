@@ -1,5 +1,6 @@
-import type { HookCallback, HookCallbackMatcher, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
-import { detectCaptcha, type BrowserAttachment } from "@claudio/browser";
+import type { HookCallback, HookCallbackMatcher, PostToolUseHookInput, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
+import { detectCaptcha, maskDeep, type BrowserAttachment } from "@claudio/browser";
+import { budgetStage, type BudgetProfile, type BudgetStage } from "@claudio/core";
 
 export type BrowserGuardOptions = {
   allowedHosts: string[];
@@ -11,6 +12,8 @@ export type BrowserGuard = {
   hooks: HookCallbackMatcher[];
   steps(): number;
 };
+
+const isBrowserTool = (name: string) => !name.startsWith("mcp__claudio__") && (name.startsWith("mcp__playwright__") || name.includes("chrome"));
 
 const NAVIGATION_TOOLS = new Set(["mcp__playwright__browser_navigate", "mcp__claude-in-chrome__navigate"]);
 
@@ -26,8 +29,7 @@ export function createBrowserGuard(opts: BrowserGuardOptions): BrowserGuard {
     const i = input as PreToolUseHookInput;
     if (i.hook_event_name !== "PreToolUse") return {};
     const name = i.tool_name;
-    if (!name.startsWith("mcp__playwright__") && !name.includes("chrome")) return {};
-    if (name.startsWith("mcp__claudio__")) return {};
+    if (!isBrowserTool(name)) return {};
 
     steps += 1;
     opts.onStep?.(steps, name);
@@ -112,4 +114,112 @@ export function createStopHook(signal: AbortSignal | undefined): HookCallbackMat
     };
   };
   return [{ matcher: ".*", hooks: [hook] }];
+}
+
+/** Subagents without the browser tools (.claude/agents, and the two built-in ones that only read code). */
+const READ_ONLY_AGENTS = new Set(["impact-analyst", "code-scanner", "ux-reviewer", "Explore", "Plan"]);
+
+/**
+ * Puts the briefing in front of every subagent's prompt, so accounts, rules and criteria reach it
+ * whatever the orchestrator writes. The subagents that use the browser share one: a second one is
+ * refused until the first has ended, also when both are called in the same message.
+ */
+export function createBriefingHook(briefing: string): { pre: HookCallbackMatcher; end: HookCallbackMatcher } {
+  let running: { call: string; agent: string } | null = null;
+  const pre: HookCallback = async (input) => {
+    const i = input as PreToolUseHookInput;
+    const toolInput = i.tool_input as { prompt?: string; subagent_type?: string };
+    const agent = toolInput.subagent_type ?? "general-purpose";
+    if (!READ_ONLY_AGENTS.has(agent)) {
+      if (running && running.call !== i.tool_use_id) return deny(`${running.agent} is using the browser, and there is only one. Call ${agent} again after it has ended.`);
+      running = { call: i.tool_use_id, agent };
+    }
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse" as const,
+        permissionDecision: "allow" as const,
+        updatedInput: { ...toolInput, prompt: `${briefing}\n\n# Your task\n\n${toolInput.prompt ?? ""}`, run_in_background: false },
+      },
+    };
+  };
+  const end: HookCallback = async (input) => {
+    if (running?.call === (input as PostToolUseHookInput).tool_use_id) running = null;
+    return {};
+  };
+  const matcher = "^(Agent|Task)$";
+  return { pre: { matcher, hooks: [pre] }, end: { matcher, hooks: [end] } };
+}
+
+/** Masks the passwords of the roles in what the agent reads of the browser, should a page show one after all. */
+export function createSecretHook(attachment: BrowserAttachment): HookCallbackMatcher {
+  const hook: HookCallback = async (input) => {
+    const { tool_response: response } = input as PostToolUseHookInput;
+    const masked = maskDeep(response, (text) => attachment.capture.mask(text));
+    if (JSON.stringify(masked) === JSON.stringify(response)) return {};
+    return { hookSpecificOutput: { hookEventName: "PostToolUse" as const, updatedToolOutput: masked } };
+  };
+  // Large snapshots are answered as a file, which the agent then reads.
+  return { matcher: "^(Read|Grep|mcp__playwright__.*)$", hooks: [hook] };
+}
+
+export type BudgetUse = { usd: number | null; turns: number; steps: number };
+
+/** `6.10 of 8 USD, 110 of 150 turns, …`; without the money while the running cost is unknown. */
+export function budgetLine(used: BudgetUse, profile: BudgetProfile, language: "de" | "en"): string {
+  const number = (n: number) => new Intl.NumberFormat(language, { maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(n) ? 0 : 2, useGrouping: false }).format(n);
+  const [of, turns, steps] = language === "de" ? ["von", "Zügen", "Browser-Schritten"] : ["of", "turns", "browser steps"];
+  return [
+    used.usd !== null && `${number(used.usd)} ${of} ${number(profile.maxBudgetUsd)} USD`,
+    `${used.turns} ${of} ${profile.maxTurns} ${turns}`,
+    `${used.steps} ${of} ${profile.maxBrowserSteps} ${steps}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+const STAGE_ADVICE: Record<Exclude<BudgetStage, "ok">, string> = {
+  half: "Record every result right after its check.",
+  low: "Record results now, most important open criteria first.",
+  wrap_up: "The run ends soon: record the open criteria and write the summary.",
+};
+
+/**
+ * Tells each agent once per stage how much of the budget is used, and near the end leaves only
+ * the tools that record results. Otherwise the hard limit cuts the run before it wrote anything down.
+ */
+export function createBudgetHook(opts: {
+  profile: BudgetProfile;
+  used: () => BudgetUse;
+  onStage?: (stage: BudgetStage, used: BudgetUse) => void;
+}): { pre: HookCallbackMatcher; post: HookCallbackMatcher } {
+  const told = new Map<string, BudgetStage>();
+  const reached = new Set<BudgetStage>();
+  const stageNow = () => {
+    const used = opts.used();
+    const stage = budgetStage(used, opts.profile);
+    if (stage !== "ok" && !reached.has(stage)) {
+      reached.add(stage);
+      opts.onStage?.(stage, used);
+    }
+    return { stage, used };
+  };
+
+  const pre: HookCallback = async (input) => {
+    const { tool_name: name } = input as PreToolUseHookInput;
+    if (!isBrowserTool(name) && name !== "Agent" && name !== "Task") return {};
+    return stageNow().stage === "wrap_up" ? deny("The budget of this run is almost used up: record the open criteria and write the summary.") : {};
+  };
+  const post: HookCallback = async (input) => {
+    const agent = (input as { agent_id?: string }).agent_id ?? "main";
+    const { stage, used } = stageNow();
+    if (stage === "ok" || told.get(agent) === stage) return {};
+    told.set(agent, stage);
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PostToolUse" as const,
+        additionalContext: `Budget: ${budgetLine(used, opts.profile, "en")} used. ${STAGE_ADVICE[stage]}`,
+      },
+    };
+  };
+  return { pre: { matcher: ".*", hooks: [pre] }, post: { matcher: ".*", hooks: [post] } };
 }

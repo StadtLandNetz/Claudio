@@ -15,7 +15,7 @@ export function verifyWebhookSignature(secret: string, rawBody: string | Buffer,
 export { REVIEW_LABEL } from "../shared/commands.js";
 
 export type TriggerDecision =
-  | { kind: "review"; prNumber: number; headSha: string | null; branch: string | null; title: string | null; trigger: "comment" | "label" | "push"; budget?: "quick" | "standard" | "thorough"; commentId?: number }
+  | { kind: "review"; prNumber: number; headSha: string | null; branch: string | null; title: string | null; trigger: "comment" | "label" | "push"; budget?: "quick" | "standard" | "thorough"; commentId?: number; author?: { id: number; login: string } }
   | { kind: "analysis"; branch: string; headSha: string }
   | { kind: "deployment"; sha: string; environment: string; url: string }
   | { kind: "ignore"; reason: string };
@@ -56,7 +56,7 @@ export function decideTrigger(event: string, payload: Payload, settings: Automat
     const command = reviewCommand(String(payload.comment?.body ?? ""));
     if (!command) return { kind: "ignore", reason: "no /claudio review command" };
     const budget = command.budget;
-    return { kind: "review", prNumber: payload.issue.number, headSha: null, branch: null, title: payload.issue.title ?? null, trigger: "comment", budget, commentId: payload.comment?.id };
+    return { kind: "review", prNumber: payload.issue.number, headSha: null, branch: null, title: payload.issue.title ?? null, trigger: "comment", budget, commentId: payload.comment?.id, author: { id: Number(payload.comment?.user?.id), login: String(payload.comment?.user?.login ?? "") } };
   }
 
   if (event === "deployment_status") {

@@ -7,6 +7,7 @@ import {
   KNOWLEDGE_DOCS,
   KnowledgeDocNameSchema,
   SeveritySchema,
+  criterionKey,
   resolveCredentials,
   type DriverName,
   type Finding,
@@ -14,7 +15,7 @@ import {
 } from "@claudio/core";
 import type { BrowserAttachment } from "../driver.js";
 import { detectCaptcha, type HumanBridge } from "../human.js";
-import { loginWithRole } from "../login.js";
+import { switchRole } from "../login.js";
 import type { RunStore } from "../run-store.js";
 
 export type ToolContext = {
@@ -22,7 +23,10 @@ export type ToolContext = {
   store: RunStore;
   attachment: BrowserAttachment | null;
   instanceUrl: string;
+  /** Only the roles this run may use on this instance (rolesForInstance). */
   roles: Record<string, RoleConfig>;
+  /** The criteria fixed for this run. record_ac_result then stores their text by number. */
+  criteria?: string[];
   driver: DriverName;
   env?: NodeJS.ProcessEnv;
   /** Repository analysis only: directory the knowledge documents are written to. Enables write_knowledge. */
@@ -32,7 +36,12 @@ export type ToolContext = {
   /** Stores a learning about operating the app for later runs on this repository. Enables remember_learning. */
   onLearning?: (text: string) => void;
   /** Re-review: the open findings of the earlier review. Enables recheck_finding. */
-  followUp?: { reviewId: number; findings: Finding[] };
+  followUp?: {
+    reviewId: number;
+    findings: Finding[];
+    /** Its criteria, when the run has no fixed list: their numbers stay theirs. */
+    criteria?: { number: number; criterion: string }[];
+  };
   /** The viewports this run checks. With more than one, set_viewport switches between them. */
   viewports?: ("desktop" | "mobile")[];
   /** Repository analysis only: tests that exist or are proposed already, and how many new ones the run may propose. Enables propose_test. */
@@ -58,7 +67,7 @@ export function createClaudioTools(ctx: ToolContext): ClaudioTool<any>[] {
 
   const loginAs = def({
     name: "login_as",
-    description: `Log the browser in as one of the configured application roles (${roleNames.join(", ") || "none configured"}). Credentials stay on the host; you only get the result. Call this before testing anything that needs authentication, and again to switch roles.`,
+    description: `Log the browser in as one of the application roles of this run: ${Object.entries(ctx.roles).map(([name, r]) => `${name}${r.description ? ` (${r.description})` : ""}`).join(", ") || "none configured"}. Credentials stay on the host; you only get the result. Call this before testing anything that needs authentication, and again whenever a step needs another role.`,
     schema: { role: z.string().describe("Role name as configured for this repository") },
     handler: async ({ role }) => {
       const cfg = ctx.roles[role];
@@ -69,8 +78,7 @@ export function createClaudioTools(ctx: ToolContext): ClaudioTool<any>[] {
       }
       const creds = resolveCredentials(cfg, ctx.env ?? process.env);
       if (!creds) return `Credentials for role "${role}" are missing (env vars ${cfg.usernameEnv} / ${cfg.passwordEnv}). Report this as blocked and continue with what you can test without login.`;
-      await ctx.attachment.context.clearCookies().catch(() => undefined);
-      const result = await loginWithRole(ctx.attachment.context, ctx.instanceUrl, cfg, creds);
+      const result = await switchRole(ctx.attachment, ctx.instanceUrl, cfg, creds);
       if (!result.ok) {
         store.addNote(`login_as(${role}) failed: ${result.error}`);
         return `Login as "${role}" failed: ${result.error}${result.finalUrl ? ` (at ${result.finalUrl})` : ""}. You may inspect the login page yourself, but do not type credentials.`;
@@ -106,8 +114,9 @@ export function createClaudioTools(ctx: ToolContext): ClaudioTool<any>[] {
       const file = join(store.evidenceDir, `${id}-${safe}.png`);
       await page.screenshot({ path: file, fullPage: false });
       const viewport = ctx.attachment?.viewport?.current();
-      store.addEvidence({ id, kind: "screenshot", label, path: relative(ctx.runDir, file), note, pageUrl: page.url(), ...(viewport === "mobile" ? { viewport } : {}) });
-      return `Evidence ${id} captured: ${relative(ctx.runDir, file)} (${page.url()}).`;
+      const pageUrl = ctx.attachment!.capture.mask(page.url());
+      store.addEvidence({ id, kind: "screenshot", label, path: relative(ctx.runDir, file), note, pageUrl, ...(viewport === "mobile" ? { viewport } : {}) });
+      return `Evidence ${id} captured: ${relative(ctx.runDir, file)} (${pageUrl}).`;
     },
   });
 
@@ -186,18 +195,33 @@ export function createClaudioTools(ctx: ToolContext): ClaudioTool<any>[] {
     },
   });
 
+  const criterionSchema = z.string().describe("The criterion text, verbatim or lightly shortened");
   const recordAc = def({
     name: "record_ac_result",
-    description: "Record the verification result for one acceptance criterion. Call it once per criterion; a later call for the same criterion replaces the earlier one.",
+    description:
+      "Record the verification result for one acceptance criterion, right after you checked it. `number` is required when the criteria are numbered; a second call for the same number replaces the result. Without numbers, a later call for the same criterion text replaces the earlier one.",
     schema: {
-      criterion: z.string().describe("The criterion text, verbatim or lightly shortened"),
+      number: z.number().int().positive().optional().describe("Number of the criterion in the list you were given"),
+      criterion: ctx.criteria ? criterionSchema.optional() : criterionSchema,
       status: AcStatusSchema,
       notes: z.string().default("").describe("How you verified it and what you saw"),
       evidenceIds: z.array(z.string()).default([]),
     },
-    handler: async (args) => {
-      store.recordAcResult(args);
-      return `Recorded: "${args.criterion}" → ${args.status}.`;
+    handler: async ({ number, criterion, ...result }) => {
+      if (!ctx.criteria) {
+        const text = criterion ?? "";
+        const earlier = ctx.followUp?.criteria?.find((c) => (number ? c.number === number : criterionKey(c.criterion) === criterionKey(text)));
+        if (earlier && criterionKey(earlier.criterion) !== criterionKey(text)) {
+          return `Not recorded: ${number} is the number of "${earlier.criterion}" from the earlier review. Pass exactly this text to record its result; give a new criterion a number that is still free.`;
+        }
+        store.recordAcResult({ number: number ?? earlier?.number, criterion: text, ...result });
+        return `Recorded: "${criterion}" → ${result.status}.`;
+      }
+      const index = number ? number - 1 : ctx.criteria.findIndex((c) => criterionKey(c) === criterionKey(criterion ?? ""));
+      const fixed = ctx.criteria[index];
+      if (!fixed) return `Not recorded: ${number ? `there is no criterion ${number}` : "this text is none of the criteria"}. Pass number, 1 to ${ctx.criteria.length}.`;
+      store.recordAcResult({ number: index + 1, criterion: fixed, ...result });
+      return `Recorded: criterion ${index + 1} → ${result.status}.`;
     },
   });
 

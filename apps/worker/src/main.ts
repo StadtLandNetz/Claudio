@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAnalysis, runReview, runTest, type RunHandle } from "@claudio/agent";
-import { changeRef, verdict, type Provider, type TestSelection } from "@claudio/core";
+import { budgetProfile, capBudget, changeRef, verdict, type Provider, type ReviewScope, type TestSelection } from "@claudio/core";
 import {
   appendEvent,
   claimNextAnalysis,
@@ -200,6 +200,22 @@ async function prepare(db: Db, job: Job) {
   };
 }
 
+/** What a review was started with, for the live log. */
+function runSettings(request: Review["request"], remainingUsd: number | null | undefined): string {
+  const profile = capBudget(budgetProfile(request.budget, request.modelOverride), remainingUsd);
+  return [
+    `Umfang: ${SCOPE_LABEL[request.scope ?? "full"]}`,
+    request.followUpMode === "untested" && request.followUpOf ? "nur ungeprüfte Kriterien" : "",
+    request.unattended ? "ohne Rückfragen" : "",
+    request.laterState ? "Instanz mit späterem Stand" : "",
+    `Budget: ${Number(profile.maxBudgetUsd.toFixed(2)).toLocaleString("de")} USD, ${profile.maxTurns} Züge, ${profile.maxBrowserSteps} Browser-Schritte.`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+const SCOPE_LABEL: Record<ReviewScope, string> = { criteria: "nur die Akzeptanzkriterien", regression: "dazu Regressionen", full: "dazu Regressionen und UX" };
+
 /** How a run is named in a notification. */
 function runLabel(job: Job, provider: Provider): string {
   if (job.kind === "review") return `${changeRef(provider, job.row.prNumber)} ${job.row.prTitle ?? ""}`.trim();
@@ -226,6 +242,7 @@ async function execute(db: Db, job: Job): Promise<void> {
       if (c.knowledge) c.emit(`Wissensbasis von Commit ${c.knowledge.commitSha.slice(0, 7)} wird mitgegeben.`);
       const followUp = await followUpContext(db, job.row, c.common.forge, c.emit);
       if (followUp) c.emit(`Nachprüfung von Review #${followUp.reviewId}: ${followUp.findings.length} offene Findings, ${followUp.changedFiles ? `${followUp.changedFiles.length} geänderte Dateien` : "Änderungen unbekannt"}.`);
+      c.emit(runSettings(job.row.request, c.common.remainingBudgetUsd));
       // Regression tests are picked once the checkout shows what the change reaches, and run while the review goes on.
       let testSelection: TestSelection | null = null;
       const review = { ...job.row, request: { ...job.row.request, provider: c.repo.provider } };

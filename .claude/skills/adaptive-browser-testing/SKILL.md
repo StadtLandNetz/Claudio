@@ -12,8 +12,8 @@ description: How to test an unfamiliar web application without relying on prepar
 
 ## Your own test data
 - Name everything you create `claudio-<runId>-<purpose>` so people can find and delete it. Use plausible but clearly synthetic values (no real names or addresses).
-- Record each created record with `note` (type, name, where). Do not delete data unless the test requires it; cleanup is a human decision.
-- Never change settings that affect other users (tenant settings, user roles, integrations) unless the acceptance criteria require it. If they do, revert afterwards and note it.
+- Record each created record with `note` (type, name, where).
+- Follow the instance rules in your briefing; without such rules, do not delete data and do not change settings that affect other users.
 
 ## SvelteKit specifics
 - Navigation is client-side: after clicking a link, wait for the snapshot to show the new content rather than relying on a full page load.
@@ -24,7 +24,7 @@ description: How to test an unfamiliar web application without relying on prepar
 ## Budget discipline
 - Each browser tool call is a step. Plan the list first, then execute. Avoid re-snapshotting a page you have not changed.
 - Combine checks: one visit to a list screen can verify sorting, filtering and the new column.
-- When the step budget warning arrives, stop exploring, record what you have, and write the summary.
+- When a budget line arrives, record what you have and take the most important open checks first. When browser tools are denied, record the rest and write the summary.
 
 ## Evidence
 - Screenshot the moment that proves the point: validation message visible, success toast visible, wrong value highlighted.

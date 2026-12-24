@@ -14,6 +14,7 @@ const review = (id: number, at: string, extra: Partial<StatReview> = {}, finding
 	report: { status: 'completed', request: { strictness: 'normal' }, acceptanceCriteria: [{ status: 'passed' }], findings, rechecks: [], followUpOf: null },
 	confirmed: [],
 	dismissed: [],
+	tests: [],
 	...extra
 });
 
@@ -60,6 +61,18 @@ describe('the tiles', () => {
 		expect(s).toMatchObject({ reviews: 2, findingsPerReview: 1.5, fixed: 1, rechecked: 2, fixRate: 0.5, rated: 2, dismissRate: 0.5, avgCostUsd: 1.5, avgDurationMs: 120_000 });
 		expect(s.topCategory).toEqual({ category: 'ux', share: 2 / 3 });
 		expect(s.approvalRate).toBe(0.5);
+	});
+	it('count a failed regression test like the list and the review page do', () => {
+		const failed = review(1, '2026-10-20T10:00:00Z', { tests: [{ name: 'Login', outcome: 'failed' }] });
+		expect(reviewStats([failed, review(2, '2026-10-21T10:00:00Z')], new Date('2026-10-01T00:00:00Z')).approvalRate).toBe(0.5);
+		expect(weeklyHistory([failed], 1, new Date('2026-10-22T12:00:00Z'))[0]).toMatchObject({ reviews: 1, approvals: 0 });
+		expect(pullState({ headSha: 'aaa' }, [failed]).state).toBe('request_changes');
+	});
+	it('do not count a review with unchecked criteria as an approval', () => {
+		const open = { status: 'completed' as const, request: { strictness: 'normal' as const }, acceptanceCriteria: [{ status: 'passed' as const }, { status: 'blocked' as const }], findings: [], rechecks: [], followUpOf: null };
+		const reviews = [review(1, '2026-10-20T10:00:00Z', { report: open }), review(2, '2026-10-21T10:00:00Z')];
+		expect(reviewStats(reviews, new Date('2026-10-01T00:00:00Z')).approvalRate).toBe(0.5);
+		expect(pullState({ headSha: 'aaa' }, [reviews[0]!]).state).toBe('inconclusive');
 	});
 });
 

@@ -24,6 +24,8 @@ export type NotifyEvent =
       verdict: Verdict | null;
       acPassed: number;
       acTotal: number;
+      /** Criteria without a result (blocked or not testable). */
+      acUnchecked?: number;
       findings: number;
       blocking: string[];
       tests: { passed: number; total: number } | null;
@@ -48,6 +50,7 @@ const T = {
     takeoverRun: { review: "Review", analysis: "Analyse", test: "Testlauf" },
     open: "Öffnen",
     verdict: { approve: "Abnahme empfohlen", request_changes: "Änderungen nötig", inconclusive: "Review unvollständig" },
+    unchecked: "{n} von {total} ungeprüft",
     failedRun: "Review nicht abgeschlossen",
     criteria: "Kriterien",
     findings: "Findings",
@@ -77,6 +80,7 @@ const T = {
     takeoverRun: { review: "Review", analysis: "Analysis", test: "Test run" },
     open: "Open",
     verdict: { approve: "Approval recommended", request_changes: "Changes needed", inconclusive: "Review incomplete" },
+    unchecked: "{n} of {total} not checked",
     failedRun: "Review did not finish",
     criteria: "Criteria",
     findings: "Findings",
@@ -155,7 +159,8 @@ export function renderSlack(repo: string, e: NotifyEvent, opts: { language: Lang
       const path = `/reviews/${e.id}`;
       const finished = e.verdict !== null;
       const icon = !finished ? ":warning:" : e.verdict === "approve" ? ":white_check_mark:" : e.verdict === "request_changes" ? ":x:" : ":grey_question:";
-      const word = finished ? t.verdict[e.verdict!] : t.failedRun;
+      const unchecked = e.verdict === "inconclusive" && e.acUnchecked ? `: ${fill(t.unchecked, { n: e.acUnchecked, total: e.acTotal })}` : "";
+      const word = finished ? `${t.verdict[e.verdict!]}${unchecked}` : t.failedRun;
       const title = `${changeRef(opts.provider, e.prNumber)} ${e.prTitle ?? ""}`.trim();
       const facts = finished
         ? [

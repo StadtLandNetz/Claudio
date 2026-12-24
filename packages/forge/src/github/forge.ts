@@ -122,6 +122,17 @@ export class GithubForge implements Forge {
     }
   }
 
+  async getUserAccessLevel(repo: RepoRef, user: { login: string }): Promise<AccessLevel> {
+    const { owner, repo: name } = parseRepo(repo.fullName);
+    try {
+      const { data } = await this.octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo: name, username: user.login });
+      return data.permission === "admin" || data.permission === "write" || data.permission === "read" ? data.permission : "none";
+    } catch (e) {
+      if (statusOf(e) === 404) return "none";
+      throw e;
+    }
+  }
+
   getDefaultBranch(repo: RepoRef): Promise<string> {
     return getDefaultBranch(this.octokit, repo.fullName);
   }
@@ -146,7 +157,7 @@ export class GithubForge implements Forge {
     }));
   }
 
-  async getChange(repo: RepoRef, number: number): Promise<ChangeSummary & { open: boolean }> {
+  async getChange(repo: RepoRef, number: number): Promise<ChangeSummary & { open: boolean; body: string }> {
     const { owner, repo: name } = parseRepo(repo.fullName);
     const { data: p } = await this.octokit.rest.pulls.get({ owner, repo: name, pull_number: number });
     return {
@@ -159,6 +170,7 @@ export class GithubForge implements Forge {
       updatedAt: p.updated_at,
       url: p.html_url,
       open: p.state === "open",
+      body: p.body ?? "",
     };
   }
 

@@ -158,15 +158,21 @@ export class GitlabForge implements Forge {
   /** The role on a project, including what is inherited from parent groups and shared groups. */
   private async levelOn(p: GlProject): Promise<AccessLevel> {
     let access = Math.max(p.permissions?.project_access?.access_level ?? 0, p.permissions?.group_access?.access_level ?? 0);
-    if (access < 50) {
-      const me = await this.me();
-      const member = await this.http.get<{ access_level: number }>(`/projects/${p.id}/members/all/${me.id}`).catch((e) => {
-        if (statusOf(e) === 404) return null;
-        throw e;
-      });
-      access = Math.max(access, member?.access_level ?? 0);
-    }
+    if (access < 50) access = Math.max(access, await this.memberAccess(p, (await this.me()).id));
     return gitlabLevel(access, p);
+  }
+
+  async getUserAccessLevel(repo: RepoRef, user: { id: number }): Promise<AccessLevel> {
+    const project = await this.project(repo);
+    return gitlabLevel(await this.memberAccess(project, user.id), project);
+  }
+
+  private async memberAccess(p: GlProject, userId: number): Promise<number> {
+    const member = await this.http.get<{ access_level: number }>(`/projects/${p.id}/members/all/${userId}`).catch((e) => {
+      if (statusOf(e) === 404) return null;
+      throw e;
+    });
+    return member?.access_level ?? 0;
   }
 
   // ---- reading
@@ -199,9 +205,9 @@ export class GitlabForge implements Forge {
     return mrs.map((mr) => this.summary(mr));
   }
 
-  async getChange(repo: RepoRef, number: number): Promise<ChangeSummary & { open: boolean }> {
+  async getChange(repo: RepoRef, number: number): Promise<ChangeSummary & { open: boolean; body: string }> {
     const mr = await this.http.get<GlMergeRequest>(this.mrPath(repo, number));
-    return { ...this.summary(mr), open: mr.state === "opened" };
+    return { ...this.summary(mr), open: mr.state === "opened", body: mr.description ?? "" };
   }
 
   async fetchChangeContext(repo: RepoRef, number: number, opts: { maxPatchChars?: number } = {}): Promise<ChangeContext> {

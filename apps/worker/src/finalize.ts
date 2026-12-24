@@ -1,4 +1,4 @@
-import { REVIEW_SUPERSEDED, blockingFindings, followUpLine, renderCommitStatus, renderPrComment, verdict, withTests, type Verdict } from "@claudio/core";
+import { REVIEW_SUPERSEDED, blockingFindings, followUpLine, renderCommitStatus, renderPrComment, uncheckedCriteria, verdict, withTests, type Verdict } from "@claudio/core";
 import {
   claimNotification,
   dismissedFindingIds,
@@ -43,9 +43,10 @@ export async function finalizeReview(db: Db, reviewId: number, publicBaseUrl: st
         prNumber: review.prNumber,
         prTitle: review.prTitle,
         status: review.status,
-        verdict: report ? withTests(verdict(report, report.request.strictness, dismissed), results) : null,
+        verdict: report ? withTests(verdict(report, report.request.strictness, dismissed), results, report.status) : null,
         acPassed: report?.acceptanceCriteria.filter((a) => a.status === "passed").length ?? 0,
         acTotal: report?.acceptanceCriteria.length ?? 0,
+        acUnchecked: report ? uncheckedCriteria(report).unchecked : 0,
         findings: report ? report.findings.length - dismissed.length : 0,
         blocking: blocking.map((f) => f.title),
         tests: tests.length ? { passed: tests.filter((t) => t.outcome === "passed").length, total: tests.length } : null,
@@ -85,7 +86,7 @@ export async function finalizeReview(db: Db, reviewId: number, publicBaseUrl: st
   const report = review.report;
   const dismissed = (await dismissedFindingIds(db, [reviewId])).get(reviewId) ?? [];
   const results = tests.map((t) => ({ name: t.name, outcome: t.outcome }));
-  const v: Verdict = report ? withTests(verdict(report, report.request.strictness, dismissed), results) : "inconclusive";
+  const v: Verdict = report ? withTests(verdict(report, report.request.strictness, dismissed), results, report.status) : "inconclusive";
 
   if (wantsStatus) {
     const description = report
@@ -94,6 +95,7 @@ export async function finalizeReview(db: Db, reviewId: number, publicBaseUrl: st
           verdict: v,
           acPassed: report.acceptanceCriteria.filter((a) => a.status === "passed").length,
           acTotal: report.acceptanceCriteria.length,
+          unchecked: uncheckedCriteria(report).unchecked,
           blocking: blockingFindings(report, report.request.strictness, dismissed).length,
           tests: tests.length ? { passed: tests.filter((t) => t.outcome === "passed").length, total: tests.length } : undefined,
         }, repo.provider)

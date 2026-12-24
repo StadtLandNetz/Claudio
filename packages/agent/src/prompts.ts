@@ -1,7 +1,9 @@
-import { KNOWLEDGE_DOCS, changeTerms, forgeName, type BudgetProfile, type FollowUpContext, type Impact, type KnowledgeBase, type Provider, type RepoConfig, type ReviewRequest } from "@claudio/core";
+import { KNOWLEDGE_DOCS, changeTerms, criterionKey, forgeName, type BudgetProfile, type FollowUpContext, type Impact, type KnowledgeBase, type Provider, type RepoConfig, type ReviewRequest, type ReviewScope } from "@claudio/core";
 import type { PullRequestContext } from "@claudio/forge";
+import { UNATTENDED_RULE, renderBriefing } from "./briefing.js";
 
-export const SYSTEM_APPEND = `
+/** The standing rules of a review. In an unattended run there is nobody to ask. */
+export const systemAppend = ({ unattended }: { unattended: boolean }): string => `
 You are Claudio, an automated user-acceptance reviewer for web applications. You replace the manual review a QA engineer performs before a feature branch is merged: verify the ticket's acceptance criteria in the running app, check that existing behaviour did not regress, judge UX and UI consistency, and document everything with evidence.
 
 Working rules:
@@ -12,10 +14,13 @@ Working rules:
 - Be precise about what you observed versus what you infer. If something could not be tested (missing data, missing permission, broken login), record it as blocked or not_testable rather than guessing.
 - Never type credentials into the browser. Use login_as.
 - CAPTCHAs and bot checks are for humans. Never try to solve one. If request_human_help is available, call it; otherwise record the blocked part and continue.
-- When something open in the ticket decides a result (what a criterion means, which data or role to use, whether a behaviour is intended) and ask_human is available, ask instead of guessing or recording not_testable. Ask only what you cannot find out yourself.
+- ${unattended ? UNATTENDED_RULE : ASK_RULE}
 - Stay inside the instance under test. Do not interact with production systems or external services.
 - Read the repository with Read/Grep/Glob to understand what the diff touches; you cannot run commands.
 `.trim();
+
+const ASK_RULE =
+  "When something open in the ticket decides a result (what a criterion means, which data or role to use, whether a behaviour is intended) and ask_human is available, ask instead of guessing or recording not_testable. Ask only what you cannot find out yourself.";
 
 export type PromptInput = {
   runId: string;
@@ -36,7 +41,6 @@ export type PromptInput = {
 
 export function buildReviewPrompt(input: PromptInput): string {
   const { request, pr, config, repoDir, profile, driverPrefix } = input;
-  const roles = Object.entries(config?.roles ?? {});
   const lang = request.language === "de" ? "German" : "English";
 
   const verbosityGuide = {
@@ -53,7 +57,7 @@ export function buildReviewPrompt(input: PromptInput): string {
 
   const sections: string[] = [];
   sections.push(driverPrefix);
-  sections.push(`# Review task\n\nRun id: ${input.runId}\nReport language: ${lang}\nVerbosity: ${request.verbosity}. ${verbosityGuide}\nStrictness: ${request.strictness}. ${strictnessGuide}\nBudget: about ${profile.maxTurns} turns and ${profile.maxBrowserSteps} browser steps. Plan accordingly: cover acceptance criteria first, then regressions on the affected areas, then UX/UI.`);
+  sections.push(`# Review task\n\nReport language: ${lang}\nVerbosity: ${request.verbosity}. ${verbosityGuide}\nStrictness: ${request.strictness}. ${strictnessGuide}\nBudget: about ${profile.maxTurns} turns, ${profile.maxBrowserSteps} browser steps and ${profile.maxBudgetUsd} USD. Plan accordingly: ${SCOPE_ORDER[request.scope]}`);
 
   const terms = changeTerms(request.provider);
   sections.push(`# ${terms.Change} ${terms.prefix}${pr.number}: ${pr.title}\n\nURL: ${pr.url}\nBranch: ${pr.headRef} → ${pr.baseRef}${pr.author ? `\nAuthor: ${pr.author}` : ""}${pr.draft ? `\nDraft ${terms.short}` : ""}\n\n## Description\n\n${pr.body.trim() || "(empty)"}`);
@@ -71,49 +75,40 @@ export function buildReviewPrompt(input: PromptInput): string {
 
   sections.push(renderDiff(pr, input.maxDiffChars ?? 60_000));
 
-  sections.push(
-    `# Instance under test\n\nBase URL: ${request.instanceUrl}\n` +
-      (roles.length > 0
-        ? `Roles available via login_as: ${roles.map(([n, r]) => `${n}${r.description ? ` (${r.description})` : ""}`).join(", ")}.` +
-          (request.roles.length > 0 ? ` Start with: ${request.roles.join(", ")}.` : "")
-        : "No roles are configured. If the app needs a login, record the affected criteria as blocked."),
-  );
+  sections.push(renderBriefing({ runId: input.runId, request, config }));
 
   const computed = Boolean(input.impact && input.impact.framework !== "unknown");
   if (repoDir) {
     sections.push(
-      computed
-        ? `# Repository checkout\n\nThe PR branch is checked out at ${repoDir}. The affected routes are computed below; use Read/Grep/Glob there to judge their risk and to understand what changed.`
-        : `# Repository checkout\n\nThe PR branch is checked out at ${repoDir}. Use Read/Grep/Glob there for impact analysis (routes, components, shared modules the diff touches). You may delegate the code reading to the impact-analyst subagent.`,
+      request.scope === "criteria"
+        ? `# Repository checkout\n\nThe PR branch is checked out at ${repoDir}. Use Read/Grep/Glob there when you need the code to understand a criterion.`
+        : computed
+          ? `# Repository checkout\n\nThe PR branch is checked out at ${repoDir}. The affected routes are computed below; use Read/Grep/Glob there to judge their risk and to understand what changed.`
+          : `# Repository checkout\n\nThe PR branch is checked out at ${repoDir}. Use Read/Grep/Glob there for impact analysis (routes, components, shared modules the diff touches). You may delegate the code reading to the impact-analyst subagent.`,
     );
   }
-  if (input.impact) sections.push(renderImpact(input.impact));
+  if (input.impact && request.scope !== "criteria") sections.push(renderImpact(input.impact));
 
   if (input.knowledge) sections.push(renderKnowledgeSection(input.knowledge.dir, input.knowledge.base, "review"));
 
-  if (config?.notes) sections.push(`# Notes about this application\n\n${config.notes.trim()}`);
-  if (config?.lessons?.length) {
-    sections.push(
-      `# Decisions from earlier reviews\n\nPeople dismissed these findings in earlier reviews of this repository. Treat the described behaviour as intended: do not report it again unless this pull request changes it.\n\n${config.lessons.map((l) => `- ${l}`).join("\n")}`,
-    );
-  }
-  if (config?.learnings?.length) {
-    sections.push(
-      `# Learned in earlier runs on this repository\n\nHow to operate this application, from earlier runs that had to find out the hard way. Follow these; ignore one only if it is clearly outdated. When you overcome a new obstacle that cost you attempts (a field without label, a banner, a slow page, a login quirk), call remember_learning.\n\n${config.learnings.map((l) => `- ${l}`).join("\n")}`,
-    );
-  }
   if (request.viewports.includes("mobile")) sections.push(renderViewports(request.viewports));
-  if (request.criteria?.length) sections.push(renderConfirmedCriteria(request.criteria));
-  if (input.followUp) sections.push(renderFollowUp(input.followUp, request.provider));
-  if (request.extraInstructions) sections.push(`# Additional instructions for this run\n\n${request.extraInstructions.trim()}`);
+  if (input.followUp) sections.push(renderFollowUp(input.followUp, request.provider, request.followUpMode));
 
-  const confirmed = Boolean(request.criteria?.length);
-  sections.push(
-    input.followUp ? followUpProcedure(lang, input.followUp, confirmed) : profile.delegateChecks ? delegatedProcedure(lang, confirmed, computed) : singleAgentProcedure(lang, confirmed, computed),
-  );
+  const procedure = { lang, scope: request.scope, fixed: Boolean(request.criteria?.length), computed };
+  if (input.followUp) {
+    sections.push(request.followUpMode === "untested" ? untestedProcedure(procedure, input.followUp, request.criteria) : followUpProcedure(procedure, input.followUp));
+  } else {
+    sections.push(profile.delegateChecks ? delegatedProcedure(procedure) : singleAgentProcedure(procedure));
+  }
 
   return sections.join("\n\n");
 }
+
+const SCOPE_ORDER: Record<ReviewScope, string> = {
+  criteria: "only the acceptance criteria count.",
+  regression: "cover acceptance criteria first, then regressions on the affected areas.",
+  full: "cover acceptance criteria first, then regressions on the affected areas, then UX/UI.",
+};
 
 /** At most this many routes are listed; the rest are counted. */
 const IMPACT_ROUTE_LIMIT = 60;
@@ -197,29 +192,39 @@ The browser emulates a phone (390×844, touch, mobile user agent) for the whole 
 Do the review in the desktop viewport first. Then call set_viewport with "mobile", reload, and check the screens this pull request changes again on the phone: layout and navigation (menu button), readable text, tap targets, no horizontal scrolling, forms and dialogs usable. Re-run the main flow of each acceptance criterion on the phone once; record a criterion as failed only if it fails on either viewport, and say which one in the notes. Start the title of a phone-only finding with "Mobil:" (German) or "Mobile:" (English).`;
 }
 
-/** A person confirmed the criteria before the run: they replace the agent's own reading of the ticket. */
-export function renderConfirmedCriteria(criteria: string[]): string {
-  return `# Acceptance criteria (confirmed by a person)
+type Procedure = {
+  lang: string;
+  scope: ReviewScope;
+  /** The criteria are fixed for this run (request.criteria). */
+  fixed: boolean;
+  /** The routes the change reaches are computed. */
+  computed: boolean;
+};
 
-A person reviewed and edited these criteria before the run. Test exactly these: do not drop, merge or reword them, and use the text below verbatim as the criterion in record_ac_result. You may still add regression checks for affected areas, but not further criteria.
+const ONLY_CRITERIA =
+  "This run checks only the acceptance criteria: no impact analysis, no regression checks, no UX review. Report a real defect you run into, but do not look for more.";
 
-${criteria.map((c, k) => `${k + 1}. ${c.trim()}`).join("\n")}`;
-}
-
-const STEP_CRITERIA = (confirmed: boolean) =>
-  confirmed
-    ? "Take the confirmed acceptance criteria above as they are. Add them to the todo list with todo_add, one item per criterion."
+const STEP_CRITERIA = (fixed: boolean) =>
+  fixed
+    ? "Take the fixed acceptance criteria above as they are. Add them to the todo list with todo_add, one item per criterion."
     : "Extract the acceptance criteria from the issue(s) and PR description. If they are implicit, formulate them explicitly. Add them to the todo list with todo_add, one item per criterion.";
 
+/** Numbers the steps that apply to the scope; a false step is left out. */
+const numbered = (steps: (string | false)[]) =>
+  steps
+    .filter((step): step is string => step !== false)
+    .map((step, k) => `${k + 1}. ${step}`)
+    .join("\n");
+
 /** Re-review: what the earlier review found, so this one can check the fixes and what changed since. */
-export function renderFollowUp(f: FollowUpContext, provider?: Provider): string {
+export function renderFollowUp(f: FollowUpContext, provider?: Provider, mode: ReviewRequest["followUpMode"] = "changes"): string {
   const changed =
     f.changedFiles === null
       ? `${forgeName(provider ?? "github")} could not tell which files changed since then: treat every affected area as changed.`
       : f.changedFiles.length === 0
         ? "No files changed since then (the instance may have been redeployed or its data changed)."
         : `${f.changedFiles.length} file(s) changed since then:\n${f.changedFiles.slice(0, 80).map((x) => `- ${x}`).join("\n")}${f.changedFiles.length > 80 ? `\n- … +${f.changedFiles.length - 80}` : ""}`;
-  const criteria = f.criteria.length ? f.criteria.map((c, k) => `${k + 1}. [${c.status}] ${c.criterion}${c.notes ? `\n   Notes then: ${c.notes.replace(/\s+/g, " ").slice(0, 300)}` : ""}`).join("\n") : "(none recorded)";
+  const criteria = f.criteria.length ? f.criteria.map((c, k) => `${c.number ?? k + 1}. [${c.status}] ${c.criterion.replace(/\n/g, "\n   ")}${c.notes ? `\n   Notes then: ${c.notes.replace(/\s+/g, " ").slice(0, 300)}` : ""}`).join("\n") : "(none recorded)";
   const findings = f.findings.length
     ? f.findings
         .map(
@@ -230,7 +235,11 @@ export function renderFollowUp(f: FollowUpContext, provider?: Provider): string 
     : "(no open findings)";
   return `# Re-review of review #${f.reviewId}
 
-This pull request was reviewed before${f.headSha ? ` at commit ${f.headSha.slice(0, 7)}` : ""}. This run is a re-review: confirm what was fixed, re-check what is still open, and test only what changed since. Do not repeat the whole review.
+This pull request was reviewed before${f.headSha ? ` at commit ${f.headSha.slice(0, 7)}` : ""}. ${
+    mode === "untested"
+      ? "This run continues that review: it checks only the criteria that were left unchecked. Everything else stays as it was."
+      : "This run is a re-review: confirm what was fixed, re-check what is still open, and test only what changed since. Do not repeat the whole review."
+  }
 
 ## What changed since review #${f.reviewId}
 
@@ -240,7 +249,7 @@ ${changed}
 
 ${criteria}
 
-## Its open findings (to re-check)
+## Its open findings${mode === "untested" ? "" : " (to re-check)"}
 
 ${findings}
 ${f.dismissed.length ? `\n## Dismissed by people (intended behaviour, never report again)\n\n${f.dismissed.map((t) => `- ${t}`).join("\n")}\n` : ""}
@@ -250,35 +259,82 @@ ${f.summary.trim().slice(0, 2000) || "(none)"}`;
 }
 
 /** Re-review: one agent re-checks the earlier findings, re-tests what changed, and leaves the rest as it was. */
-function followUpProcedure(lang: string, f: FollowUpContext, confirmed: boolean): string {
+function followUpProcedure({ lang, scope, fixed }: Procedure, f: FollowUpContext): string {
   return `# Procedure (re-review)
 
-1. ${
-    confirmed
-      ? "The confirmed acceptance criteria above are the criteria of this run."
-      : `The criteria of review #${f.reviewId} are the criteria of this run; add criteria only if the PR or the ticket changed in a way that requires them.`
-  } Use each criterion's text verbatim in record_ac_result.
-2. Map the changed files to screens and flows (route index from the knowledge base, if available). These and the screens of the open findings are what you test.
-3. Log in with login_as. For every open finding of review #${f.reviewId}: follow its steps, capture_evidence of the current state, then call recheck_finding with "fixed" or "still_open". Do not report it again with report_finding.
-4. Re-test every criterion that failed, was blocked or not testable, and every criterion whose screens are touched by the changes; record_ac_result for each. Criteria you do not re-test keep their earlier result automatically: say in the notes of the summary which ones you left as they were.
-5. Look for regressions only around the changed files, and report new problems with report_finding as usual.
-6. ${SUMMARY_STEP(lang)} Begin the summary with what was fixed and what is still open.`;
+${numbered([
+    fixed
+      ? "The fixed acceptance criteria above are the criteria of this run. Record results by their numbers."
+      : `The criteria of review #${f.reviewId} are the criteria of this run; add criteria only if the PR or the ticket changed in a way that requires them. Use each criterion's number and text in record_ac_result; new ones get the next free numbers.`,
+    "Map the changed files to screens and flows (route index from the knowledge base, if available). These and the screens of the open findings are what you test.",
+    `Log in with login_as. For every open finding of review #${f.reviewId}: follow its steps, capture_evidence of the current state, then call recheck_finding with "fixed" or "still_open". Do not report it again with report_finding.`,
+    "Re-test every criterion that failed, was blocked or not testable, criteria without an earlier result, and every criterion whose screens are touched by the changes; record_ac_result for each, right after you checked it. Criteria you do not re-test keep their earlier result automatically: say in the notes of the summary which ones you left as they were.",
+    scope === "criteria" ? ONLY_CRITERIA : "Look for regressions only around the changed files, and report new problems with report_finding as usual.",
+    `${SUMMARY_STEP(lang)} Begin the summary with what was fixed and what is still open.`,
+  ])}`;
+}
+
+type EarlierCriterion = FollowUpContext["criteria"][number];
+
+/**
+ * The earlier results by their number in the new list. The same number wins when the text is the
+ * same; otherwise the first place with this text, so a step that occurs twice keeps both results.
+ */
+export function earlierByNumber(earlier: EarlierCriterion[], criteria: string[]): Map<number, EarlierCriterion> {
+  const keys = criteria.map(criterionKey);
+  const byNumber = new Map<number, EarlierCriterion>();
+  const moved: EarlierCriterion[] = [];
+  earlier.forEach((c, k) => {
+    const number = c.number ?? k + 1;
+    if (keys[number - 1] === criterionKey(c.criterion)) byNumber.set(number, c);
+    else moved.push(c);
+  });
+  for (const c of moved) {
+    const place = keys.findIndex((key, k) => key === criterionKey(c.criterion) && !byNumber.has(k + 1));
+    if (place >= 0) byNumber.set(place + 1, c);
+  }
+  return byNumber;
+}
+
+/** Criteria of the list that the earlier review left without a result, by number. An edited text counts as new. */
+export function openCriteria(f: FollowUpContext, criteria?: string[]): number[] {
+  const earlier = criteria?.length ? earlierByNumber(f.criteria, criteria) : new Map(f.criteria.map((c, k) => [c.number ?? k + 1, c]));
+  const numbers = criteria?.length ? criteria.map((_, k) => k + 1) : [...earlier.keys()];
+
+  return numbers.filter((number) => !["passed", "failed"].includes(earlier.get(number)?.status ?? ""));
+}
+
+/** Continues a review that ended early: only the criteria without a result. */
+function untestedProcedure({ lang }: Procedure, f: FollowUpContext, criteria?: string[]): string {
+  const open = openCriteria(f, criteria);
+  return `# Procedure (unchecked criteria only)
+
+${numbered([
+    open.length ? `Check only these criteria, in this order: ${open.join(", ")}. Add them to the todo list with todo_add, one item per criterion.` : "Every criterion has a result already: write the summary.",
+    "Log in with login_as. For each criterion: perform the flow, capture_evidence, check get_console and get_network for errors, then record_ac_result with its number before you start the next one.",
+    `Do not re-check the other criteria or the findings of review #${f.reviewId}: their results are carried over automatically. No regression checks, no UX review. Report a new defect you run into with report_finding, but do not look for more.`,
+    SUMMARY_STEP(lang),
+  ])}`;
 }
 
 /** Quick budget: one agent does everything. */
-function singleAgentProcedure(lang: string, confirmed = false, computed = false): string {
+function singleAgentProcedure({ lang, scope, fixed, computed }: Procedure): string {
   return `# Procedure
 
-1. ${STEP_CRITERIA(confirmed)}
-2. ${
-    computed
-      ? "Impact analysis: rank the computed impact above by risk (shared modules, permission checks and data mutations first) and add regression checks for the riskiest areas to the todo list."
-      : "Impact analysis: from the diff (and the checkout, if available) determine which screens, routes, flows and shared components are affected. Add regression checks for those to the todo list."
-  } Keep this proportional to the size of the change.
-3. Log in with login_as and build a mental map of the app around the affected areas (snapshot, navigate, read). Do not click through unrelated areas.
-4. Work the todo list with todo_next / todo_done. For each criterion: perform the flow, capture_evidence, check get_console and get_network for errors, then record_ac_result. For each regression item: verify the existing behaviour still works and record findings when it does not.
-5. Judge UX and UI of the changed screens: consistency with the rest of the app, feedback on actions, error states, wording, layout. You may delegate screenshot review to the ux-reviewer subagent. Record findings with report_finding.
-6. ${SUMMARY_STEP(lang)}`;
+${scope === "criteria" ? `${ONLY_CRITERIA}\n\n` : ""}${numbered([
+    STEP_CRITERIA(fixed),
+    scope !== "criteria" &&
+      `${
+        computed
+          ? "Impact analysis: rank the computed impact above by risk (shared modules, permission checks and data mutations first) and add regression checks for the riskiest areas to the todo list."
+          : "Impact analysis: from the diff (and the checkout, if available) determine which screens, routes, flows and shared components are affected. Add regression checks for those to the todo list."
+      } Keep this proportional to the size of the change.`,
+    `Log in with login_as and build a mental map of the app around the ${scope === "criteria" ? "screens of the criteria" : "affected areas"} (snapshot, navigate, read). Do not click through unrelated areas.`,
+    `Work the todo list with todo_next / todo_done. For each criterion: perform the flow, capture_evidence, check get_console and get_network for errors, then record_ac_result before you start the next one, never collected at the end.${scope === "criteria" ? "" : " For each regression item: verify the existing behaviour still works and record findings when it does not."}`,
+    scope === "full" &&
+      "Judge UX and UI of the changed screens: consistency with the rest of the app, feedback on actions, error states, wording, layout. You may delegate screenshot review to the ux-reviewer subagent. Record findings with report_finding.",
+    SUMMARY_STEP(lang),
+  ])}`;
 }
 
 /**
@@ -286,22 +342,27 @@ function singleAgentProcedure(lang: string, confirmed = false, computed = false)
  * regressions and judge the UI, each with a fresh context. They share one
  * browser, so they run one after the other.
  */
-function delegatedProcedure(lang: string, confirmed = false, computed = false): string {
+function delegatedProcedure({ lang, scope, fixed, computed }: Procedure): string {
   return `# Procedure
 
-You coordinate specialised subagents. The browser subagents (ac-verifier, regression-tester) share one browser: run them one after the other, never in parallel. They record their results with the Claudio tools themselves; do not record the same results again.
-
-1. ${confirmed ? "Take the confirmed acceptance criteria above as they are, numbered." : "Extract the acceptance criteria from the issue(s) and PR description. If they are implicit, formulate them explicitly as testable statements, numbered."}
-2. ${
-    computed
-      ? "Impact analysis: rank the computed impact above by risk; its candidates are complete for code imports, so do not delegate this to the impact-analyst. Use the app map for what each screen should do."
-      : "Impact analysis: map the changed files to screens and flows (route index from the knowledge base, if available). For diffs larger than a handful of files or touching shared modules, delegate this to the impact-analyst subagent."
-  } Result: affected areas, each with direct/indirect and one concrete regression check, ordered by risk.
-3. Delegate to ac-verifier. Give it: run id, instance URL, roles, the numbered criteria${confirmed ? " (verbatim, with the instruction to use that text in record_ac_result)" : ""}, the app-map entries of the screens involved, and notes on test data.
-4. Delegate to regression-tester. Give it: run id, instance URL, roles, the affected areas with their checks, and the app-map entries of those screens. Skip this step when the change is isolated and no area beyond the new feature is affected; say so in the summary.
-5. Delegate to ux-reviewer: the evidence file paths of the changed screens (from the evidence directory of this run) with one line on each screen's purpose. Record the observations you agree with via report_finding (category ux or ui), with the evidence ids.
-6. Check the records: every criterion has a result (record_ac_result for any the ac-verifier missed, as blocked with the reason). Do not re-test what the subagents covered.
-7. ${SUMMARY_STEP(lang)}`;
+You coordinate specialised subagents. The browser subagents (${scope === "criteria" ? "ac-verifier" : "ac-verifier, regression-tester"}) share one browser: run them one after the other, never in parallel. They record their results with the Claudio tools themselves; do not record the same results again. Claudio puts the sections above from "Instance under test" to ${fixed ? '"Acceptance criteria"' : "the instructions for this run"} in front of every subagent's prompt: do not repeat them.
+${scope === "criteria" ? `\n${ONLY_CRITERIA}\n` : ""}
+${numbered([
+    fixed ? "Take the fixed acceptance criteria above as they are." : "Extract the acceptance criteria from the issue(s) and PR description. If they are implicit, formulate them explicitly as testable statements, numbered.",
+    scope !== "criteria" &&
+      `${
+        computed
+          ? "Impact analysis: rank the computed impact above by risk; its candidates are complete for code imports, so do not delegate this to the impact-analyst. Use the app map for what each screen should do."
+          : "Impact analysis: map the changed files to screens and flows (route index from the knowledge base, if available). For diffs larger than a handful of files or touching shared modules, delegate this to the impact-analyst subagent."
+      } Result: affected areas, each with direct/indirect and one concrete regression check, ordered by risk.`,
+    `Delegate to ac-verifier. Give it: ${fixed ? "" : "the numbered criteria, with the instruction to record each result with its number, "}the app-map entries of the screens involved, and notes on test data.`,
+    scope !== "criteria" &&
+      "Delegate to regression-tester. Give it: the affected areas with their checks, and the app-map entries of those screens. Skip this step when the change is isolated and no area beyond the new feature is affected; say so in the summary.",
+    scope === "full" &&
+      "Delegate to ux-reviewer: the evidence file paths of the changed screens (from the evidence directory of this run) with one line on each screen's purpose. Record the observations you agree with via report_finding (category ux or ui), with the evidence ids.",
+    "Check the records: every criterion has a result (record_ac_result for any the ac-verifier missed, as blocked with the reason). Do not re-test what the subagents covered.",
+    SUMMARY_STEP(lang),
+  ])}`;
 }
 
 function renderDiff(pr: PullRequestContext, maxChars: number): string {

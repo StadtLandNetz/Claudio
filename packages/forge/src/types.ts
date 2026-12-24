@@ -20,12 +20,14 @@ export interface Forge {
   getRepoInfo(fullName: string): Promise<RepoInfo>;
   /** The token owner's level on a repository: 403/404 are "none", an expired token throws ForgeAuthError. */
   getAccessLevel(repo: RepoRef): Promise<AccessLevel>;
+  /** The level of another person, e.g. of who wrote a comment. */
+  getUserAccessLevel(repo: RepoRef, user: { id: number; login: string }): Promise<AccessLevel>;
 
   // ---- reading
   getDefaultBranch(repo: RepoRef): Promise<string>;
   getBranchHead(repo: RepoRef, branch: string): Promise<string>;
   listOpenChanges(repo: RepoRef, limit?: number): Promise<ChangeSummary[]>;
-  getChange(repo: RepoRef, number: number): Promise<ChangeSummary & { open: boolean }>;
+  getChange(repo: RepoRef, number: number): Promise<ChangeSummary & { open: boolean; body: string }>;
   /** Everything a review needs: title, description, diff and the linked issues. */
   fetchChangeContext(repo: RepoRef, number: number, opts?: { maxPatchChars?: number }): Promise<ChangeContext>;
   /** Open changes whose head is this commit (deployment events only name the commit). */

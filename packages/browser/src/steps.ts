@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { describeStep, hostAllowed, resolveCredentials, resolveStepTemplates, type RoleConfig, type Target, type TestStep } from "@claudio/core";
 import type { BrowserAttachment } from "./driver.js";
-import { loginWithRole } from "./login.js";
+import { switchRole } from "./login.js";
 import type { RunStore } from "./run-store.js";
 
 export type StepContext = {
@@ -172,8 +172,7 @@ export async function executeStep(recorded: TestStep, ctx: StepContext): Promise
         if (!role) return done(false, `Unknown role "${step.role}". Configured: ${Object.keys(ctx.roles).join(", ") || "none"}.`);
         const creds = resolveCredentials(role, ctx.env);
         if (!creds) return done(false, `Credentials for role "${step.role}" are missing.`);
-        await ctx.attachment.context.clearCookies().catch(() => undefined);
-        const r = await loginWithRole(ctx.attachment.context, ctx.instanceUrl, role, creds);
+        const r = await switchRole(ctx.attachment, ctx.instanceUrl, role, creds);
         return r.ok ? done(true) : done(false, `Login failed: ${r.error}`);
       }
       case "goto": {

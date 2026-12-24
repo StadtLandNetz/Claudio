@@ -10,7 +10,7 @@ const mr = (attrs: Record<string, unknown> = {}, changes: Record<string, unknown
 });
 const note = (body: string, extra: Record<string, unknown> = {}) => ({
   object_kind: "note",
-  user: { username: "lars" },
+  user: { id: 3, username: "lars" },
   object_attributes: { id: 99, note: body, noteable_type: "MergeRequest", action: "create", ...extra },
   merge_request: { iid: 17, state: "opened", title: "Neue Fahrt", source_branch: "16-neue-fahrt", last_commit: { id: "abc" } },
 });
@@ -62,6 +62,7 @@ describe("GitLab comments", () => {
       trigger: "comment",
       budget: "thorough",
       commentId: 99,
+      author: { id: 3, login: "lars" },
     });
   });
 

@@ -28,6 +28,16 @@ const repo = { fullName: "slw/apps/dispo", externalId: 42 };
 const me = { id: 7, username: "claudio-bot" };
 
 describe("GitLab client", () => {
+  it("returns the description of a merge request, empty when there is none", async () => {
+    const mr = { iid: 5, title: "T", state: "opened", draft: false, web_url: "https://gitlab.example.test/x", source_branch: "f", target_branch: "main", sha: "s", author: me, updated_at: "2026-10-01T00:00:00Z", labels: [] };
+    const { forge } = fakeGitlab({
+      "GET /projects/42/merge_requests/5": { body: { ...mr, description: "1. [ ] a" } },
+      "GET /projects/42/merge_requests/6": { body: { ...mr, iid: 6, description: null } },
+    });
+    expect(await forge.getChange(repo, 5)).toMatchObject({ number: 5, open: true, body: "1. [ ] a" });
+    expect((await forge.getChange(repo, 6)).body).toBe("");
+  });
+
   it("pages through lists and addresses projects by id or encoded path", async () => {
     const { forge, calls } = fakeGitlab({
       "GET /projects": (url) =>
@@ -59,6 +69,16 @@ describe("GitLab client", () => {
       "GET /projects/42/members/all/7": { body: { access_level: 40 } },
     });
     expect(await forge.getAccessLevel(repo)).toBe("admin");
+  });
+
+  it("reads the role of somebody else, and nobody who is no member has write access", async () => {
+    const { forge } = fakeGitlab({
+      "GET /projects/42": { body: { id: 42, visibility: "public", permissions: { project_access: { access_level: 50 }, group_access: null } } },
+      "GET /projects/42/members/all/8": { body: { access_level: 30 } },
+      "GET /projects/42/members/all/9": { body: { access_level: 20 } },
+    });
+    expect(await forge.getUserAccessLevel(repo, { id: 8 })).toBe("write");
+    for (const id of [9, 10]) expect(["none", "read"]).toContain(await forge.getUserAccessLevel(repo, { id }));
   });
 
   it("builds the merge request context with diff counts and linked issues", async () => {

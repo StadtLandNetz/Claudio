@@ -3,22 +3,26 @@ import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { query, type Options, type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import { RunStore, createClaudioTools, createDriver, startLiveView, type DriverSession, type HumanBridgeFactory } from "@claudio/browser";
+import { query, type Options, type Query, type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import { RunStore, createClaudioTools, createDriver, maskDeep, startLiveView, type BrowserAttachment, type DriverSession, type HumanBridgeFactory } from "@claudio/browser";
 import {
   ReviewRequestSchema,
   budgetProfile,
   capBudget,
   changeRef,
   changeTerms,
-  criterionText,
+  criterionKey,
   newRunId,
   nowIso,
+  parseChecklist,
   renderMarkdown,
   renderPrComment,
   REVIEW_SUPERSEDED,
+  rolesForInstance,
+  uncheckedCriteria,
   verdict,
   KNOWLEDGE_DOCS,
+  type AcceptanceCriterionResult,
   type FollowUpContext,
   type Impact,
   type KnowledgeBase,
@@ -30,10 +34,11 @@ import {
 } from "@claudio/core";
 import { loadRepoConfig } from "@claudio/core/config-file";
 import { forgeFor, type CloneSpec, type Forge, type PullRequestContext, type RepoRef } from "@claudio/forge";
-import { createBrowserGuard, createCaptchaHook, createStopHook } from "./hooks.js";
-import { envWithout, modelEnv } from "./env.js";
+import { renderBriefing } from "./briefing.js";
+import { budgetLine, createBriefingHook, createBrowserGuard, createBudgetHook, createCaptchaHook, createSecretHook, createStopHook } from "./hooks.js";
+import { envWithout, modelEnv, roleEnvVars, toolEnv } from "./env.js";
 import { computeImpact } from "./impact.js";
-import { SYSTEM_APPEND, buildReviewPrompt, extractAffectedAreas } from "./prompts.js";
+import { buildReviewPrompt, earlierByNumber, extractAffectedAreas, systemAppend } from "./prompts.js";
 import { createClaudioSdkServer } from "./sdk-tools.js";
 
 const execFileAsync = promisify(execFile);
@@ -101,7 +106,14 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
 
   const config = deps.config !== undefined ? deps.config : loadRepoConfig(deps.configPath);
   if (config && config.repo !== request.repo) log(`warning: claudio.config.json is for ${config.repo}, reviewing ${request.repo}`);
-  const roleEnvVars = Object.values(config?.roles ?? {}).flatMap((r) => [r.usernameEnv, r.passwordEnv]);
+  const configuredRoles = config?.roles ?? {};
+  const { roles, dropped } = rolesForInstance(configuredRoles, request.instanceUrl, request.roles);
+  for (const name of dropped) {
+    const msg = roleNotForInstance(name, request.language);
+    errors.push(msg);
+    log(msg);
+  }
+  log(`${request.language === "de" ? "Rollen" : "Roles"}: ${Object.keys(roles).join(", ") || "-"}`);
 
   const forge = runForge(deps, request.provider);
   const ref: RepoRef = { fullName: request.repo, externalId: deps.repoExternalId };
@@ -116,6 +128,14 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
   }
   store.writeFile("pr-context.json", pr);
   log(`PR "${pr.title}" (${pr.headRef} → ${pr.baseRef}), ${pr.files.length} files, ${pr.issues.length} linked issues`);
+
+  // The checklist of the change counts wherever the review was started from; what the start already set wins.
+  const checklist = parseChecklist(pr.body);
+  if (!request.criteria?.length && checklist) {
+    request.criteria = checklist.criteria;
+    log(`${checklist.criteria.length} criteria from the checklist of the ${changeTerms(request.provider).short}`);
+  }
+  request.setup ??= checklist?.setup;
 
   let repoDir: string | null = null;
   if (deps.repoDir) {
@@ -168,7 +188,9 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
     language: request.language,
   });
   log(`browser driver: ${session.name}${session.attachment ? ` (cdp ${session.attachment.cdpEndpoint})` : ""}`);
-  const human = session.attachment && deps.human ? deps.human(session.attachment) : undefined;
+  const bridge = session.attachment && deps.human ? deps.human(session.attachment) : undefined;
+  // Unattended: no questions, but a CAPTCHA still needs a person.
+  const human = bridge && request.unattended ? { wait: bridge.wait } : bridge;
   // Screencast for the live view in the web UI (runDir/live.jpg).
   const liveView = session.attachment && deps.liveView !== false ? startLiveView(session.attachment, join(runDir, "live.jpg")) : null;
 
@@ -177,13 +199,20 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
     store,
     attachment: session.attachment,
     instanceUrl: request.instanceUrl,
-    roles: config?.roles ?? {},
+    roles,
+    criteria: request.criteria,
     driver: session.name,
-    env: deps.roleEnv ? { ...process.env, ...deps.roleEnv } : undefined,
+    env: toolEnv(configuredRoles, roles, deps.roleEnv),
     human,
     onLearning: deps.onLearning,
     viewports: request.viewports,
-    followUp: deps.followUp ? { reviewId: deps.followUp.reviewId, findings: deps.followUp.findings.map(({ rating: _r, comment: _c, ...f }) => f) } : undefined,
+    followUp: deps.followUp
+      ? {
+          reviewId: deps.followUp.reviewId,
+          findings: deps.followUp.findings.map(({ rating: _r, comment: _c, ...f }) => f),
+          criteria: request.criteria?.length ? undefined : deps.followUp.criteria.map((c, k) => ({ number: c.number ?? k + 1, criterion: c.criterion })),
+        }
+      : undefined,
   });
   const claudioServer = createClaudioSdkServer(tools);
   if (deps.followUp) log(`re-review of #${deps.followUp.reviewId}: ${deps.followUp.findings.length} open finding(s), ${deps.followUp.changedFiles?.length ?? "unknown number of"} changed file(s)`);
@@ -214,11 +243,19 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
   });
   store.writeFile("prompt.md", prompt);
 
+  const briefing = createBriefingHook(renderBriefing({ runId, request, config }));
+  const progress = { usd: null as number | null, turns: 0 };
+  const budget = createBudgetHook({
+    profile,
+    used: () => ({ ...progress, steps: guard.steps() }),
+    onStage: (_stage, used) => log(`Budget: ${budgetLine(used, profile, request.language)}`),
+  });
+
   const abortController = deps.abortController ?? new AbortController();
   const options: Options = {
     cwd: resolve(deps.projectRoot ?? process.cwd()),
     settingSources: ["project"],
-    systemPrompt: { type: "preset", preset: "claude_code", append: SYSTEM_APPEND },
+    systemPrompt: { type: "preset", preset: "claude_code", append: systemAppend({ unattended: request.unattended }) },
     model: profile.orchestratorModel,
     effort: profile.effort,
     thinking: { type: "adaptive" },
@@ -232,40 +269,48 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
     permissionMode: "bypassPermissions",
     allowDangerouslySkipPermissions: true,
     hooks: {
-      PreToolUse: [...createStopHook(deps.stopSignal), ...guard.hooks],
-      PostToolUse: session.attachment ? [createCaptchaHook(() => session.attachment?.activePage(), Boolean(human))] : [],
+      PreToolUse: [...createStopHook(deps.stopSignal), budget.pre, ...guard.hooks, briefing.pre],
+      PostToolUse: [budget.post, briefing.end, ...(session.attachment ? [createSecretHook(session.attachment), createCaptchaHook(() => session.attachment?.activePage(), Boolean(human))] : [])],
+      PostToolUseFailure: [briefing.end],
     },
     additionalDirectories: [repoDir, knowledgeDir].filter((d): d is string => Boolean(d)),
     extraArgs: session.extraArgs,
     abortController,
-    env: modelEnv(envWithout(process.env, roleEnvVars), deps.anthropicApiKey),
+    env: modelEnv(envWithout(process.env, roleEnvVars(configuredRoles)), deps.anthropicApiKey),
     stderr: (data) => appendFileSync(join(runDir, "claude-stderr.log"), data),
   };
 
   const logFile = join(runDir, "log.jsonl");
   let result: SDKResultMessage | undefined;
   let sessionId: string | undefined;
-  let status: RunStatus = "failed";
+  let error: unknown;
+  const mask = secretMask(session.attachment);
   try {
-    for await (const message of query({ prompt, options })) {
-      appendFileSync(logFile, JSON.stringify(message) + "\n");
+    const run = query({ prompt, options });
+    const pollCost = costPoller(run, (usd) => (progress.usd = usd), log);
+    const turns = new Set<string>();
+    for await (const message of run) {
+      appendFileSync(logFile, JSON.stringify(maskDeep(message, mask)) + "\n");
+      if (message.type === "assistant" && !message.parent_tool_use_id) progress.turns = turns.add(message.message.id).size;
+      if (message.type !== "result") pollCost();
       sessionId ??= (message as { session_id?: string }).session_id;
       describe(message, log);
       if (message.type === "result") result = message;
     }
-    status = deps.stopSignal?.aborted ? "aborted" : mapStatus(result);
-    if (result && result.subtype !== "success") errors.push(...result.errors);
   } catch (e) {
-    status = abortController.signal.aborted ? "aborted" : "failed";
-    errors.push(`agent error: ${(e as Error).message}`);
-    log(`agent error: ${(e as Error).message}`);
-  } finally {
-    await liveView?.stop().catch(() => undefined);
-    await session.close().catch((e) => errors.push(`driver close: ${(e as Error).message}`));
+    error = e;
   }
+  const { status, errors: runErrors } = runEnd(result, error, Boolean(deps.stopSignal?.aborted || abortController.signal.aborted));
+  errors.push(...runErrors);
+  for (const line of runErrors) log(line);
+  await liveView?.stop().catch(() => undefined);
+  await session.close().catch((e) => errors.push(`driver close: ${(e as Error).message}`));
 
-  const summary = result && result.subtype === "success" ? result.result : "";
   const followUp = deps.followUp ? completeFollowUp(store, deps.followUp, request.criteria) : undefined;
+  fillUnchecked(store, request.criteria, request.language);
+  const acceptanceCriteria = store.acResults();
+  const findings = store.findings();
+  const summary = (result?.subtype === "success" && result.result.trim()) || fallbackSummary({ status, acceptanceCriteria, findings }, request.language);
   const report: ReviewReport = {
     runId,
     status,
@@ -274,8 +319,8 @@ export async function runReview(input: z.input<typeof ReviewRequestSchema>, deps
     issues: pr.issues.map((i) => ({ number: i.number, title: i.title, url: i.url })),
     summary,
     affectedAreas: extractAffectedAreas(summary),
-    acceptanceCriteria: store.acResults(),
-    findings: store.findings(),
+    acceptanceCriteria,
+    findings,
     evidence: store.evidence(),
     notes: store.notes(),
     cost: {
@@ -330,14 +375,126 @@ export function completeFollowUp(store: RunStore, f: FollowUpContext, confirmed?
     store.addFinding({ ...rest, evidenceIds: [], previous: { reviewId: f.reviewId, findingId: prev.id, status: "not_rechecked" } });
     store.recordRecheck({ findingId: prev.id, title: prev.title, severity: prev.severity, status: "not_rechecked", notes: "", evidenceIds: [] });
   }
-  const tested = new Set(store.acResults().map((a) => criterionText(a.criterion)));
-  // Criteria a person confirmed for this run are the criteria: earlier ones they dropped stay dropped.
-  const wanted = confirmed?.length ? new Set(confirmed.map(criterionText)) : null;
-  for (const c of f.criteria) {
-    if (tested.has(criterionText(c.criterion)) || (wanted && !wanted.has(criterionText(c.criterion)))) continue;
-    store.recordAcResult({ criterion: c.criterion, status: c.status, notes: c.notes, evidenceIds: [], carriedFrom: f.reviewId });
+  const results = store.acResults();
+  const taken = new Set(results.map((a) => a.number));
+  const carry = (number: number, criterion: string, { status, notes }: FollowUpContext["criteria"][number]) =>
+    store.recordAcResult({ number, criterion, status, notes, evidenceIds: [], carriedFrom: f.reviewId });
+  if (confirmed?.length) {
+    // Earlier criteria that are not in the list of this run stay dropped.
+    earlierByNumber(f.criteria, confirmed).forEach((earlier, number) => {
+      if (!taken.has(number)) carry(number, confirmed[number - 1]!, earlier);
+    });
+  } else {
+    const earlier = f.criteria.map((c, k) => ({ ...c, number: c.number ?? k + 1 }));
+    let free = Math.max(...earlier.map((c) => c.number), ...results.map((a) => a.number ?? 0));
+    // Each result stands for one earlier criterion with its text: the one with its number, else the first without a result.
+    const left = [...results];
+    const take = (c: (typeof earlier)[number], sameNumber: boolean) => {
+      const at = left.findIndex((a) => criterionKey(a.criterion) === criterionKey(c.criterion) && (!sameNumber || a.number === c.number));
+      return at < 0 ? undefined : left.splice(at, 1)[0];
+    };
+    for (const c of earlier.filter((c) => !take(c, true))) {
+      const result = take(c, false);
+      if (result?.number) continue;
+      const number = taken.has(c.number) ? ++free : c.number;
+      if (result) store.recordAcResult({ ...result, number });
+      else carry(number, c.criterion, c);
+    }
   }
   return { reviewId: f.reviewId, headSha: f.headSha, changedFiles: f.changedFiles, rechecks: store.rechecks() };
+}
+
+/** Every criterion fixed for the run gets a result, so one the run never reached is visible instead of missing. */
+export function fillUnchecked(store: RunStore, criteria: string[] | undefined, language: "de" | "en"): void {
+  const recorded = new Set(store.acResults().map((a) => a.number));
+  criteria?.forEach((criterion, k) => {
+    if (recorded.has(k + 1)) return;
+    store.recordAcResult({ number: k + 1, criterion, status: "not_testable", notes: NOT_REACHED[language], evidenceIds: [] });
+  });
+}
+
+const NOT_REACHED = {
+  de: "Nicht geprüft: Der Lauf endete, bevor dieses Kriterium an der Reihe war.",
+  en: "Not checked: the run ended before this criterion's turn.",
+};
+
+/** The summary of a run that ended before the agent wrote one. */
+export function fallbackSummary(
+  report: { status: RunStatus; acceptanceCriteria: AcceptanceCriterionResult[]; findings: readonly unknown[] },
+  language: "de" | "en",
+): string {
+  const { acceptanceCriteria: criteria, findings, status } = report;
+  const count = (s: AcceptanceCriterionResult["status"]) => criteria.filter((a) => a.status === s).length;
+  const { unchecked, total } = uncheckedCriteria(report);
+  const open = criteria.flatMap((a, k) => (a.status === "blocked" || a.status === "not_testable" ? [a.number ?? k + 1] : [])).join(", ");
+  if (language === "de") {
+    return [
+      `${RUN_END.de[status]} Diese Zusammenfassung hat Claudio aus den gespeicherten Ergebnissen erstellt.`,
+      total ? `${total - unchecked} von ${total} Kriterien geprüft: ${count("passed")} erfüllt, ${count("failed")} nicht erfüllt.` : "Es wurde kein Kriterium geprüft.",
+      unchecked ? `Ungeprüft: ${open}.` : "",
+      `Findings: ${findings.length}.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  return [
+    `${RUN_END.en[status]} Claudio built this summary from the recorded results.`,
+    total ? `${total - unchecked} of ${total} criteria checked: ${count("passed")} passed, ${count("failed")} failed.` : "No criterion was checked.",
+    unchecked ? `Not checked: ${open}.` : "",
+    `Findings: ${findings.length}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+const RUN_END: Record<"de" | "en", Record<RunStatus, string>> = {
+  de: {
+    completed: "Der Lauf endete ohne eigene Zusammenfassung.",
+    failed: "Der Lauf ist fehlgeschlagen.",
+    aborted: "Der Lauf wurde abgebrochen.",
+    budget_exceeded: "Der Lauf endete, weil das Budget aufgebraucht war.",
+    max_turns: "Der Lauf endete an der Höchstzahl der Züge.",
+  },
+  en: {
+    completed: "The run ended without a summary of its own.",
+    failed: "The run failed.",
+    aborted: "The run was cancelled.",
+    budget_exceeded: "The run ended because its budget was used up.",
+    max_turns: "The run ended at the maximum number of turns.",
+  },
+};
+
+export const roleNotForInstance = (name: string, language: "de" | "en"): string =>
+  language === "de" ? `Rolle "${name}" ist für diese Instanz nicht hinterlegt.` : `Role "${name}" is not set up for this instance.`;
+
+const COST_POLL_MS = 15_000;
+
+/**
+ * Asks the session for its running cost at most every 15 seconds, without holding up the run.
+ * The SDK call is experimental: when it fails or answers something else, the cost stays unknown.
+ */
+export function costPoller(run: Pick<Query, "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET">, onCost: (usd: number) => void, log: (line: string) => void): () => void {
+  let last = -Infinity;
+  let available = true;
+  let pending = false;
+  return () => {
+    if (!available || pending || Date.now() - last < COST_POLL_MS) return;
+    last = Date.now();
+    pending = true;
+    void (async () => {
+      try {
+        const usage = await run.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+        const usd: unknown = usage?.session?.total_cost_usd;
+        if (typeof usd !== "number") throw new Error("no cost in the answer");
+        onCost(usd);
+      } catch (e) {
+        available = false;
+        log(`running cost unavailable (${(e as Error).message}): the budget is tracked by turns and browser steps`);
+      } finally {
+        pending = false;
+      }
+    })();
+  };
 }
 
 /** Writes the knowledge documents as Markdown files and returns the directory. */
@@ -360,6 +517,20 @@ export function mapStatus(result: SDKResultMessage | undefined): RunStatus {
       return "failed";
   }
 }
+
+/**
+ * How a session ended. At a limit the SDK reports a result and then throws on top of it:
+ * the result says what happened, so a run cut at its budget can be continued.
+ */
+export function runEnd(result: SDKResultMessage | undefined, error: unknown, aborted: boolean): { status: RunStatus; errors: string[] } {
+  const thrown = error === undefined ? [] : [`agent error: ${error instanceof Error ? error.message : String(error)}`];
+  if (aborted) return { status: "aborted", errors: result && result.subtype !== "success" ? result.errors : thrown };
+  if (result && result.subtype !== "success") return { status: mapStatus(result), errors: result.errors.length ? result.errors : thrown };
+  return thrown.length ? { status: "failed", errors: thrown } : { status: mapStatus(result), errors: [] };
+}
+
+/** Masks the passwords used in the run's browser, for what a session writes to its log. */
+export const secretMask = (attachment: BrowserAttachment | null) => (text: string) => attachment?.capture.mask(text) ?? text;
 
 export function describe(message: SDKMessage, log: (line: string) => void): void {
   if (message.type === "system" && message.subtype === "init") {

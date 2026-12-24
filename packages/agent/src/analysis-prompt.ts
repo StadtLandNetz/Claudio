@@ -1,4 +1,4 @@
-import { forgeName, type AnalysisRequest, type BudgetProfile, type KnowledgeBase, type RepoConfig } from "@claudio/core";
+import { forgeName, rolesForInstance, type AnalysisRequest, type BudgetProfile, type KnowledgeBase, type RepoConfig } from "@claudio/core";
 import type { ChangedSince } from "@claudio/forge";
 import { renderKnowledgeSection } from "./prompts.js";
 
@@ -36,7 +36,7 @@ export type AnalysisPromptInput = {
 export function buildAnalysisPrompt(input: AnalysisPromptInput): string {
   const { request, config, repoDir, profile, previous, changedSince } = input;
   const lang = request.language === "de" ? "German" : "English";
-  const roles = Object.entries(config?.roles ?? {});
+  const roles = Object.entries(rolesForInstance(config?.roles ?? {}, request.instanceUrl, request.roles).roles);
   const sections: string[] = [];
 
   sections.push(input.driverPrefix);
@@ -54,8 +54,8 @@ export function buildAnalysisPrompt(input: AnalysisPromptInput): string {
   sections.push(
     `# Instance\n\nBase URL: ${request.instanceUrl}\n` +
       (roles.length
-        ? `Roles available via login_as: ${roles.map(([n, r]) => `${n}${r.description ? ` (${r.description})` : ""}`).join(", ")}.${request.roles.length ? ` Start with: ${request.roles.join(", ")}.` : ""} Visit the app with every role at least briefly to record which screens and actions each role has.`
-        : "No roles are configured. Explore what is reachable without login and note in overview.md that authenticated areas were not analysed."),
+        ? `Roles available via login_as: ${roles.map(([n, r]) => `${n}${r.description ? ` (${r.description})` : ""}`).join(", ")}. Visit the app with every role at least briefly to record which screens and actions each role has.`
+        : "No role is set up for this instance. Explore what is reachable without login and note in overview.md that authenticated areas were not analysed."),
   );
 
   sections.push(`# Knowledge base directory\n\nwrite_knowledge stores the documents in ${input.knowledgeDir}. You may Read them there to check what you already wrote.`);

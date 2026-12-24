@@ -33,7 +33,11 @@
 						</a>
 					</td>
 					<td class="result"><StatusBadge status={r.status} verdict={r.verdict} /></td>
-					<td class="num criteria" data-label={i.t('review.colCriteria')}>{r.acTotal ? `${r.acPassed} / ${r.acTotal}` : '–'}</td>
+					<td class="num criteria" data-label={i.t('review.colCriteria')}>
+						{#if r.acTotal}
+							{r.acPassed} / {r.acTotal}{#if r.acUnchecked > 0}, <span class="faint">{i.t('review.nUnchecked', { n: r.acUnchecked })}</span>{/if}
+						{:else}–{/if}
+					</td>
 					<td class="num findings" data-label={i.t('review.colFindings')}>
 						{#if r.status === 'completed' || r.findings > 0}
 							{r.findings}{#if r.blocking > 0}, <span class="blocking">{i.t('review.nBlocking', { n: r.blocking })}</span>{/if}
@@ -177,6 +181,25 @@
 			flex-wrap: wrap;
 			align-items: baseline;
 			font-size: var(--text-xs);
+		}
+	}
+
+	/* Phones: the result below the title and the numbers in two rows, or they would run out of the card */
+	@container (max-width: 28rem) {
+		tr {
+			grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+			grid-template-areas:
+				'pr pr'
+				'result result'
+				'criteria findings'
+				'tests costs'
+				'when when';
+		}
+		.result {
+			justify-self: start;
+		}
+		.num {
+			white-space: normal;
 		}
 	}
 </style>

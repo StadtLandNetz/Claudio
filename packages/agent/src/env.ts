@@ -1,3 +1,5 @@
+import type { RoleConfig } from "@claudio/core";
+
 /** Anthropic credentials a model session could pick up from the environment. */
 const ANTHROPIC_CREDENTIALS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"];
 
@@ -17,4 +19,12 @@ export function envWithout(env: NodeJS.ProcessEnv, keys: string[]): Record<strin
   const out: Record<string, string | undefined> = { ...env };
   for (const k of keys) delete out[k];
   return out;
+}
+
+export const roleEnvVars = (roles: Record<string, RoleConfig>): string[] => Object.values(roles).flatMap((r) => [r.usernameEnv, r.passwordEnv]);
+
+/** Environment of the Claudio tools: of all configured roles, only the credentials of those handed to the run. */
+export function toolEnv(configured: Record<string, RoleConfig>, handedOver: Record<string, RoleConfig>, roleEnv: Record<string, string> = {}): Record<string, string | undefined> {
+  const keep = new Set(roleEnvVars(handedOver));
+  return envWithout({ ...process.env, ...roleEnv }, roleEnvVars(configured).filter((name) => !keep.has(name)));
 }

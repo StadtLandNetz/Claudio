@@ -278,7 +278,7 @@ export async function addRepo(
 export async function updateRepoSettings(
   db: Db,
   id: number,
-  input: { notes: string | null; extraAllowedHosts: string[]; dataConfirmed: boolean; defaultInstanceUrl: string | null },
+  input: { notes: string | null; extraAllowedHosts: string[]; testInstanceHosts: string[]; dataConfirmed: boolean; defaultInstanceUrl: string | null },
 ): Promise<void> {
   await db.update(repos).set(input).where(eq(repos.id, id));
 }
@@ -423,6 +423,8 @@ export type RoleInput = {
   loginPath: string;
   successUrlContains: string | null;
   recipe: LoginStep[] | null;
+  /** Host patterns of the instances the role is valid for; empty: all. */
+  hosts: string[];
 };
 
 export async function saveRole(db: Db, repoId: number, input: RoleInput): Promise<void> {
@@ -435,6 +437,7 @@ export async function saveRole(db: Db, repoId: number, input: RoleInput): Promis
     loginPath: input.loginPath,
     successUrlContains: input.successUrlContains,
     recipe: input.recipe,
+    hosts: input.hosts,
   };
   if (existing) {
     await db

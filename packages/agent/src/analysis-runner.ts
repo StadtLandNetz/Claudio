@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { query, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import { RunStore, createClaudioTools, createDriver, startLiveView, type DriverSession, type HumanBridgeFactory } from "@claudio/browser";
+import { RunStore, createClaudioTools, createDriver, maskDeep, startLiveView, type DriverSession, type HumanBridgeFactory } from "@claudio/browser";
 import {
   AnalysisRequestSchema,
   KNOWLEDGE_DOCS,
@@ -11,17 +11,18 @@ import {
   forgeName,
   newRunId,
   nowIso,
+  rolesForInstance,
   type AnalysisReport,
   type AnalysisRequest,
   type KnowledgeBase,
   type KnowledgeDoc,
-  type RunStatus,
 } from "@claudio/core";
 import { loadRepoConfig } from "@claudio/core/config-file";
 import type { ChangedSince, RepoRef } from "@claudio/forge";
 import { ANALYSIS_SYSTEM_APPEND, buildAnalysisPrompt } from "./analysis-prompt.js";
-import { createBrowserGuard, createCaptchaHook, createStopHook } from "./hooks.js";
-import { cloneBranch, describe, envWithout, mapStatus, modelEnv, runForge, writeKnowledgeFiles, type RunnerDeps } from "./runner.js";
+import { createBrowserGuard, createCaptchaHook, createSecretHook, createStopHook } from "./hooks.js";
+import { envWithout, modelEnv, roleEnvVars, toolEnv } from "./env.js";
+import { cloneBranch, describe, roleNotForInstance, runEnd, runForge, secretMask, writeKnowledgeFiles, type RunnerDeps } from "./runner.js";
 import { createClaudioSdkServer } from "./sdk-tools.js";
 
 export type AnalysisDeps = Omit<RunnerDeps, "prContextFile" | "knowledge"> & {
@@ -49,7 +50,13 @@ export async function runAnalysis(input: AnalysisRequest, deps: AnalysisDeps = {
   deps.onRunStarted?.({ runId, runDir });
 
   const config = deps.config !== undefined ? deps.config : loadRepoConfig(deps.configPath);
-  const roleEnvVars = Object.values(config?.roles ?? {}).flatMap((r) => [r.usernameEnv, r.passwordEnv]);
+  const configuredRoles = config?.roles ?? {};
+  const { roles, dropped } = rolesForInstance(configuredRoles, request.instanceUrl, request.roles);
+  for (const name of dropped) {
+    const msg = roleNotForInstance(name, request.language);
+    errors.push(msg);
+    log(msg);
+  }
   const forge = runForge(deps, request.provider);
   const ref: RepoRef = { fullName: request.repo, externalId: deps.repoExternalId };
 
@@ -110,9 +117,9 @@ export async function runAnalysis(input: AnalysisRequest, deps: AnalysisDeps = {
     store,
     attachment: session.attachment,
     instanceUrl: request.instanceUrl,
-    roles: config?.roles ?? {},
+    roles,
     driver: session.name,
-    env: deps.roleEnv ? { ...process.env, ...deps.roleEnv } : undefined,
+    env: toolEnv(configuredRoles, roles, deps.roleEnv),
     human,
     knowledgeDir,
     onLearning: deps.onLearning,
@@ -162,36 +169,35 @@ export async function runAnalysis(input: AnalysisRequest, deps: AnalysisDeps = {
     allowDangerouslySkipPermissions: true,
     hooks: {
       PreToolUse: [...createStopHook(deps.stopSignal), ...guard.hooks],
-      PostToolUse: session.attachment ? [createCaptchaHook(() => session.attachment?.activePage(), Boolean(human))] : [],
+      PostToolUse: session.attachment ? [createSecretHook(session.attachment), createCaptchaHook(() => session.attachment?.activePage(), Boolean(human))] : [],
     },
     additionalDirectories: [repoDir, knowledgeDir].filter((d): d is string => Boolean(d)),
     extraArgs: session.extraArgs,
     abortController,
-    env: modelEnv(envWithout(process.env, roleEnvVars), deps.anthropicApiKey),
+    env: modelEnv(envWithout(process.env, roleEnvVars(configuredRoles)), deps.anthropicApiKey),
     stderr: (data) => appendFileSync(join(runDir, "claude-stderr.log"), data),
   };
 
   const logFile = join(runDir, "log.jsonl");
   let result: SDKResultMessage | undefined;
   let sessionId: string | undefined;
-  let status: RunStatus = "failed";
+  let error: unknown;
+  const mask = secretMask(session.attachment);
   try {
     for await (const message of query({ prompt, options })) {
-      appendFileSync(logFile, JSON.stringify(message) + "\n");
+      appendFileSync(logFile, JSON.stringify(maskDeep(message, mask)) + "\n");
       sessionId ??= (message as { session_id?: string }).session_id;
       describe(message, log);
       if (message.type === "result") result = message;
     }
-    status = deps.stopSignal?.aborted ? "aborted" : mapStatus(result);
-    if (result && result.subtype !== "success") errors.push(...result.errors);
   } catch (e) {
-    status = abortController.signal.aborted ? "aborted" : "failed";
-    errors.push(`agent error: ${(e as Error).message}`);
-    log(`agent error: ${(e as Error).message}`);
-  } finally {
-    await liveView?.stop().catch(() => undefined);
-    await session.close().catch((e) => errors.push(`driver close: ${(e as Error).message}`));
+    error = e;
   }
+  const { status, errors: runErrors } = runEnd(result, error, Boolean(deps.stopSignal?.aborted || abortController.signal.aborted));
+  errors.push(...runErrors);
+  for (const line of runErrors) log(line);
+  await liveView?.stop().catch(() => undefined);
+  await session.close().catch((e) => errors.push(`driver close: ${(e as Error).message}`));
 
   const report: AnalysisReport = {
     runId,

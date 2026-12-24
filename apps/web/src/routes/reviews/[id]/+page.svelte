@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { changeRef } from '@claudio/core';
+	import { budgetProfile, changeRef } from '@claudio/core';
 	import { enhance } from '$app/forms';
 	import EvidenceThumbs, { type ThumbEvidence } from '#lib/components/EvidenceThumbs.svelte';
 	import FindingHistory from '#lib/components/FindingHistory.svelte';
@@ -35,6 +35,9 @@
 	let liveStatus = $state<string | null>(null);
 	const review = $derived({ ...data.review, status: liveStatus ?? data.review.status });
 	const active = $derived(isActive(review.status));
+	const budget = $derived(budgetProfile(review.request.budget));
+	// Set only in newer reviews.
+	const options = $derived([review.request.unattended && i.t('review.unattended'), review.request.laterState && i.t('review.laterState')].filter(Boolean));
 
 	// ---- findings
 	// Filters: by rating (all, open, dismissed) and by type; both start fresh on every page.
@@ -99,7 +102,7 @@
 	let acFilter = $state<'all' | 'warnings'>('all');
 	const acWarningsOnly = $derived(acFilter === 'warnings');
 	let acExpanded = $state(false);
-	const acRows = $derived((report?.acceptanceCriteria ?? []).map((ac, k) => ({ ac, n: k + 1 })));
+	const acRows = $derived((report?.acceptanceCriteria ?? []).map((ac, k) => ({ ac, n: ac.number ?? k + 1 })));
 	const acWarnings = $derived(acRows.filter((r) => r.ac.status !== 'passed'));
 	const acShown = $derived(acWarningsOnly ? acWarnings : acExpanded ? acRows : acRows.slice(0, AC_PREVIEW));
 	function collapseAc() {
@@ -144,6 +147,7 @@
 			dismissed: f.filter((x) => x.rating.status === 'dismissed').length
 		};
 	});
+	const acUnchecked = $derived(acRows.filter((r) => r.ac.status === 'blocked' || r.ac.status === 'not_testable').length);
 	const acPassed = $derived(report?.acceptanceCriteria.filter((a) => a.status === 'passed').length ?? 0);
 
 	// Regression tests run after the review; refresh until they are done.
@@ -190,14 +194,14 @@
 			body: [f.description, f.expected && `${i.t('review.expected')}: ${f.expected}`, f.actual && `${i.t('review.observed')}: ${f.actual}`].filter(Boolean).join('\n'),
 			href: `#finding-${f.id}`
 		}));
-		const criteria: Marker[] = report.acceptanceCriteria.map((ac, idx) => ({
+		const criteria: Marker[] = acRows.map(({ ac, n }) => ({
 			kind: 'ac',
-			id: `AC${idx + 1}`,
-			label: ac.criterion,
+			id: `AC${n}`,
+			label: ac.criterion.split('\n')[0]!,
 			at: anchorOf(ac.evidenceIds, ac.createdAt),
 			status: ac.status,
 			body: ac.notes,
-			href: `#ac-${idx + 1}`
+			href: `#ac-${n}`
 		}));
 		const notes: Marker[] = parseNotes(report.notes).map((n, k) => ({ kind: 'note', id: `N${k + 1}`, label: n.text.split('\n')[0]!, at: n.at, body: n.text }));
 		return [...evidence, ...findings, ...criteria, ...notes];
@@ -274,7 +278,11 @@
 			</button>
 		</form>
 	{:else if report && data.canWrite}
-		<a class="btn small" href="/reviews/new?repo={encodeURIComponent(review.repo)}&pr={review.prNumber}">{i.t('review.reReview')}</a>
+		{@const newReview = `/reviews/new?repo=${encodeURIComponent(data.review.repoPath)}&pr=${review.prNumber}`}
+		<div class="actions">
+			{#if data.canContinue}<a class="btn small" href="{newReview}&continue=1">{i.t('review.continueReview')}</a>{/if}
+			<a class="btn small" href={newReview}>{i.t('review.reReview')}</a>
+		</div>
 	{/if}
 </div>
 
@@ -284,12 +292,13 @@
 	<!-- The verdict: the one loud element on the page. -->
 	<section class="stamp {report.verdict}" aria-label={i.t('review.verdict')}>
 		<span class="glyph" aria-hidden="true">
-			{#if report.verdict === 'approve'}<Icon name="check" size={12} />{:else if report.verdict === 'request_changes'}<Icon name="x" size={12} />{/if}
+			{#if report.verdict === 'approve'}<Icon name="check" size={12} />{:else if report.verdict === 'request_changes'}<Icon name="x" size={12} />{:else}–{/if}
 		</span>
 		<div class="verdict">
 			<p class="word">{i.labels.verdict[report.verdict]}</p>
 			<p class="why">
 				{i.t('review.whyAc', { passed: acPassed, total: report.acceptanceCriteria.length })}
+				{#if acUnchecked}{i.t('review.whyUnchecked', { n: acUnchecked })}{/if}
 				{i.t('review.whyBlocking', { n: counts.blocking })}{#if data.tests.length},
 					{testsActive ? i.t('review.whyTestsRunning', { passed: testsPassed, total: data.tests.length }) : i.t('review.whyTestsDone', { passed: testsPassed, total: data.tests.length })}{/if}{#if review.status !== 'completed'}, {i.t('review.whyRun', { status: i.labels.status[review.status] ?? review.status })}{/if}.
 			</p>
@@ -494,7 +503,7 @@
 				{:else}
 					<div class="sheet">
 						<ul class="ac">
-							{#each acShown as { ac, n } (n)}
+							{#each acShown as { ac, n } (ac)}
 								<li class={ac.status} id="ac-{n}">
 									<span class="ac-status">
 										{i.labels.ac[ac.status]}
@@ -780,6 +789,12 @@
 			<dd class="break">{review.instanceUrl}</dd>
 			<dt>{i.t('review.roles')}</dt>
 			<dd>{review.request.roles.join(', ') || i.t('review.noRoles')}</dd>
+			<dt>{i.t('review.scope')}</dt>
+			<dd>{i.labels.scope[review.request.scope ?? 'full']}</dd>
+			{#if options.length}
+				<dt>{i.t('review.options')}</dt>
+				<dd>{#each options as option, k (option)}{#if k}<br />{/if}{option}{/each}</dd>
+			{/if}
 			<dt>{i.t('review.budget')}</dt>
 			<dd>{i.labels.budget[review.request.budget]}</dd>
 			{#if report}
@@ -787,7 +802,7 @@
 				<dd>
 					{i.formatUsd(report.cost.usd)}<br />
 					<span class="faint">
-						{i.t('review.costDetail', { turns: report.cost.turns, steps: report.cost.browserSteps, duration: i.formatDuration(report.cost.durationMs) })}
+						{i.t('review.costDetail', { turns: report.cost.turns, maxTurns: budget.maxTurns, steps: report.cost.browserSteps, maxSteps: budget.maxBrowserSteps, duration: i.formatDuration(report.cost.durationMs) })}
 					</span>
 				</dd>
 			{/if}
@@ -830,6 +845,9 @@
 <style>
 	.page-title h1 {
 		max-width: 46rem;
+	}
+	.page-title .actions {
+		flex-wrap: wrap;
 	}
 
 	/* Verdict: the one loud element on the page */
@@ -1080,6 +1098,7 @@
 	}
 	.criterion {
 		font-weight: 500;
+		white-space: pre-line;
 	}
 	.jump {
 		flex: none;

@@ -1,7 +1,7 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { AnalysisRequestSchema, KNOWLEDGE_DOCS, LoginStepSchema, TestRunRequestSchema, parseHostList, parseRepoPath, repoHref, repoPath } from '@claudio/core';
+import { AnalysisRequestSchema, KNOWLEDGE_DOCS, LoginStepSchema, ReviewScopeSchema, TestRunRequestSchema, parseHostList, parseHostPatterns, parseRepoPath, repoHref, repoPath } from '@claudio/core';
 import {
 	type AccessLevel,
 	createAnalysis,
@@ -51,7 +51,8 @@ import { budgetBlocks, viewportsOf } from '#lib/server/runs.js';
 import { githubAppSlug, githubApp, gitlabBotStatus, installationFor, repoWebUrl, type ChangeSummary } from '@claudio/forge';
 import { db } from '#lib/server/db.js';
 import { DEMO_FIXTURE, DEMO_REPO, demoPullRequest } from '#lib/server/demo.js';
-import { DEFAULT_AUTOMATION, DEFAULT_AUTO_REVIEW } from '#lib/server/automation.js';
+import { DEFAULT_AUTO_REVIEW } from '#lib/auto-review.js';
+import { DEFAULT_AUTOMATION } from '#lib/server/automation.js';
 import { publicBaseUrl } from '#lib/server/env.js';
 import { renderMarkdown } from '#lib/markdown.js';
 import { devFixtures } from '#lib/server/env.js';
@@ -184,6 +185,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			isPrivate: repo.isPrivate,
 			notes: repo.notes ?? '',
 			extraAllowedHosts: repo.extraAllowedHosts,
+			testInstanceHosts: repo.testInstanceHosts ?? [],
 			dataConfirmed: repo.dataConfirmed,
 			defaultInstanceUrl: repo.defaultInstanceUrl ?? '',
 			defaultBranch: repo.defaultBranch
@@ -192,6 +194,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			name: r.name,
 			description: r.description ?? '',
 			username: roleUsername(r),
+			hosts: (r.hosts ?? []).join(', '),
 			loginPath: r.loginPath,
 			successUrlContains: r.successUrlContains ?? '',
 			recipe: r.recipe ? JSON.stringify(r.recipe, null, 2) : ''
@@ -308,9 +311,12 @@ export const actions: Actions = {
 		const defaultInstanceUrl = text(f.get('defaultInstanceUrl'));
 		if (defaultInstanceUrl && !URL.canParse(defaultInstanceUrl)) return fail(400, { error: t('repo.defaultUrlInvalid'), form: 'settings' });
 		const hosts = parseHostList(text(f.get('extraAllowedHosts')));
+		const testInstances = parseHostPatterns(text(f.get('testInstanceHosts')));
+		if (testInstances.invalid.length) return fail(400, { error: t('repo.hostPatternInvalid', { hosts: testInstances.invalid.join(', ') }), form: 'settings' });
 		await updateRepoSettings(db(), repo.id, {
 			notes: text(f.get('notes')) || null,
 			extraAllowedHosts: hosts,
+			testInstanceHosts: testInstances.patterns,
 			dataConfirmed: f.get('dataConfirmed') === 'on',
 			defaultInstanceUrl: defaultInstanceUrl || null
 		});
@@ -324,6 +330,8 @@ export const actions: Actions = {
 		const parsed = roleForm(t).safeParse(Object.fromEntries(['name', 'description', 'username', 'password', 'loginPath', 'successUrlContains', 'recipe'].map((k) => [k, text(f.get(k))])));
 		if (!parsed.success) return fail(400, { error: parsed.error.issues[0]?.message ?? t('repo.checkInput'), form: 'role' });
 		const v = parsed.data;
+		const hosts = parseHostPatterns(text(f.get('hosts')));
+		if (hosts.invalid.length) return fail(400, { error: t('repo.hostPatternInvalid', { hosts: hosts.invalid.join(', ') }), form: 'role' });
 		let recipe = null;
 		if (v.recipe) {
 			try {
@@ -340,12 +348,14 @@ export const actions: Actions = {
 				password: v.password || undefined,
 				loginPath: v.loginPath,
 				successUrlContains: v.successUrlContains || null,
-				recipe
+				recipe,
+				hosts: hosts.patterns
 			});
 		} catch (e) {
 			return fail(400, { error: (e as Error).message, form: 'role' });
 		}
-		return { saved: `role:${v.name}` };
+		// What the next new role usually shares with this one; never the credentials.
+		return { saved: `role:${v.name}`, template: { loginPath: v.loginPath, hosts: hosts.patterns.join(', '), successUrlContains: v.successUrlContains, recipe: v.recipe } };
 	},
 
 	deleteRole: async ({ params, request, locals }) => {
@@ -461,6 +471,9 @@ export const actions: Actions = {
 			},
 			{
 				roles: f.getAll('autoRoles').map(String),
+				scope: pick(f.get('autoScope'), ReviewScopeSchema.options, 'full'),
+				unattended: f.get('autoUnattended') === 'on',
+				laterState: f.get('autoLaterState') === 'on',
 				budget: pick(f.get('autoBudget'), ['quick', 'standard', 'thorough'] as const, 'standard'),
 				strictness: pick(f.get('autoStrictness'), ['lenient', 'normal', 'strict'] as const, 'normal'),
 				postComment: f.get('autoComment') === 'on',

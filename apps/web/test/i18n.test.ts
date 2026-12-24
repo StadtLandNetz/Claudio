@@ -62,7 +62,7 @@ describe('wording', () => {
 	const namespaces = { analysis, common, landing, repo, review, system, test };
 	/** Filled from the provider, not passed by callers. */
 	const FORGE_KEYS = Object.keys(forgeWords('de'));
-	const SAMPLE = { n: 2, total: 3, passed: 1, fixed: 1, open: 2, blocking: 1, dismissed: 1, sha: 'abc', review: 'R', prev: 'P', new: 1, kept: 1, gone: 1, ok: 1, warn: 0, step: 1, saved: 1, kind: 'k' };
+	const SAMPLE = { n: 2, total: 3, passed: 1, fixed: 1, open: 2, blocking: 1, dismissed: 1, sha: 'abc', review: 'R', prev: 'P', new: 1, kept: 1, gone: 1, ok: 1, warn: 0, step: 1, saved: 1, kind: 'k', numbers: '2, 3' };
 	const render = (provider?: 'github' | 'gitlab') => {
 		const out: Record<string, string> = {};
 		for (const [name, ns] of Object.entries(namespaces)) {

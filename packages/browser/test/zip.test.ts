@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { readZipDirectory, readZipEntry, streamZipEntry } from '../src/trace/zip.js';
+import { mergeZips, readZipDirectory, readZipEntry, streamZipEntry } from '../src/trace/zip.js';
 
 type Spec = { name: string; data: Buffer; method: 0 | 8 };
 
@@ -85,6 +85,25 @@ describe('zip reader', () => {
 		for await (const line of createInterface({ input: stream!, crlfDelay: Infinity })) lines.push(line);
 		expect(lines).toEqual(['{"type":"context-options"}', '{"type":"after"}']);
 		expect(await streamZipEntry(dir, 'missing')).toBeNull();
+	});
+
+	it('merges archives without changing their entries', async () => {
+		const second: Spec[] = [
+			{ name: 'trace.trace', data: text(['{"type":"after"}']), method: 0 },
+			{ name: 'empty.dat', data: Buffer.from('other'), method: 8 },
+			{ name: 'big.bin', data: Buffer.alloc(2_500_000, 'ab1'), method: 0 }
+		];
+		const first = await tmpZip(makeZip(specs));
+		const out = join(first, '..', 'merged.zip');
+		await mergeZips([first, await tmpZip(makeZip(second))], out, (name, part) => name.replace(/^trace(?=\.)/, String(part)));
+
+		const dir = await readZipDirectory(out);
+		expect([...dir.entries.keys()]).toEqual(['0.trace', 'screencast/page@1-2.jpeg', 'empty.dat', '1.trace', 'big.bin']);
+		expect(await readZipEntry(dir, '0.trace')).toEqual(specs[0]!.data);
+		expect(await readZipEntry(dir, '1.trace')).toEqual(second[0]!.data);
+		expect(await readZipEntry(dir, 'empty.dat')).toEqual(Buffer.alloc(0));
+		expect((await readZipEntry(dir, 'big.bin'))!.equals(second[2]!.data)).toBe(true);
+		expect(dir.entries.get('0.trace')?.crc32).toBe(crc32(specs[0]!.data));
 	});
 
 	it('rejects zip64 and non-zip files', async () => {

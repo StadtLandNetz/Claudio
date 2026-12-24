@@ -37,6 +37,10 @@ export type Language = z.infer<typeof LanguageSchema>;
 export const ViewportSchema = z.enum(["desktop", "mobile"]);
 export type Viewport = z.infer<typeof ViewportSchema>;
 
+/** How far a review looks beyond the acceptance criteria. */
+export const ReviewScopeSchema = z.enum(["criteria", "regression", "full"]);
+export type ReviewScope = z.infer<typeof ReviewScopeSchema>;
+
 export const EvidenceKindSchema = z.enum(["screenshot", "trace", "console", "network", "note"]);
 
 export const EvidenceSchema = z.object({
@@ -75,6 +79,8 @@ export type Finding = z.infer<typeof FindingSchema>;
 export const AcStatusSchema = z.enum(["passed", "failed", "blocked", "not_testable"]);
 
 export const AcceptanceCriterionResultSchema = z.object({
+  /** Position in the request's criteria. Absent in older reports and when the agent derived the criteria: readers count. */
+  number: z.number().int().positive().optional(),
   criterion: z.string(),
   status: AcStatusSchema,
   notes: z.string().default(""),
@@ -131,10 +137,23 @@ export const ReviewRequestSchema = z.object({
   cloneRepo: z.boolean().default(true),
   modelOverride: z.string().optional(),
   extraInstructions: z.string().optional(),
-  /** Acceptance criteria a person confirmed before the run. When set, the agent tests exactly these. */
+  /**
+   * The acceptance criteria of this run, confirmed by a person or read from the checklist of the
+   * pull request. When set, the agent tests exactly these.
+   */
   criteria: z.array(z.string().min(1)).optional(),
+  /** What must be in place before the first criterion. Absent: taken from the checklist; empty: deliberately nothing. */
+  setup: z.string().optional(),
+  /** Only the criteria, plus regression checks, or plus regression checks and UX (as all older reviews). */
+  scope: ReviewScopeSchema.default("full"),
+  /** The instance runs a later state than the pull request, e.g. the top of a stack of pull requests. */
+  laterState: z.boolean().default(false),
+  /** Nobody answers questions: the agent decides itself and notes its assumptions. */
+  unattended: z.boolean().default(false),
   /** Re-review: build on this earlier review of the same pull request and check only what changed since. */
   followUpOf: z.number().int().positive().optional(),
+  /** With followUpOf: check what changed since, or only the criteria the earlier review left unchecked. */
+  followUpMode: z.enum(["changes", "untested"]).default("changes"),
   /** Where the app is checked: desktop, phone, or both (desktop first, then the changed screens on the phone). */
   viewports: z.array(ViewportSchema).min(1).default(["desktop"]),
   /**
@@ -196,6 +215,9 @@ export type ReviewReport = z.infer<typeof ReviewReportSchema>;
 /** A criterion without the number an agent may have put in front ("2. Das Formular …"). */
 export const criterionText = (s: string): string => s.trim().replace(/^\d+[.)]\s+/, "");
 
+/** The same criterion in another report: numbering and line breaks do not make it a different one. */
+export const criterionKey = (s: string): string => criterionText(s).replace(/\s+/g, " ");
+
 /** What a re-review is told about the review it builds on (assembled by the worker). */
 export type FollowUpContext = {
   reviewId: number;
@@ -203,7 +225,7 @@ export type FollowUpContext = {
   /** Files changed since that commit; null when GitHub or GitLab could not tell (then everything counts as changed). */
   changedFiles: string[] | null;
   summary: string;
-  criteria: { criterion: string; status: AcceptanceCriterionResult["status"]; notes: string }[];
+  criteria: { number?: number; criterion: string; status: AcceptanceCriterionResult["status"]; notes: string }[];
   /** Findings that were not dismissed, with the people's rating. */
   findings: (Finding & { rating: "proposed" | "confirmed"; comment: string | null })[];
   /** Titles of findings people dismissed: intended behaviour, not to be reported again. */
@@ -231,6 +253,8 @@ export const RoleConfigSchema = z.object({
   loginPath: z.string().default("/login"),
   /** URL fragment or path that indicates a successful login (e.g. "/dashboard"). */
   successUrlContains: z.string().optional(),
+  /** Host patterns of the instances the role exists on. Empty: every instance. */
+  hosts: z.array(z.string()).default([]),
 });
 export type RoleConfig = z.infer<typeof RoleConfigSchema>;
 
@@ -242,6 +266,8 @@ export const RepoConfigSchema = z.object({
   notes: z.string().optional(),
   /** Hosts the browser may visit in addition to the instance host (e.g. an auth provider). */
   extraAllowedHosts: z.array(z.string()).default([]),
+  /** Host patterns of instances that exist only for tests: there the agent may change settings and delete its own records. */
+  testInstanceHosts: z.array(z.string()).default([]),
   /** What people told Claudio when they dismissed findings: things that are intended, not bugs. */
   lessons: z.array(z.string()).default([]),
   /** What earlier runs learned about operating the app (from remember_learning), newest first. */

@@ -10,6 +10,7 @@ import {
   guardNavigation,
   createDriver,
   createTestTools,
+  maskDeep,
   executeStep,
   startLiveView,
   testPage,
@@ -23,6 +24,7 @@ import {
   describeStep,
   newRunId,
   nowIso,
+  rolesForInstance,
   testProfile,
   capBudget,
   type BudgetProfile,
@@ -40,7 +42,8 @@ import {
 import { runJudge } from "./judge.js";
 import { renderKnowledgeSection } from "./prompts.js";
 import { createStopHook } from "./hooks.js";
-import { describe, envWithout, mapStatus, modelEnv, writeKnowledgeFiles, type RunHandle } from "./runner.js";
+import { envWithout, modelEnv, roleEnvVars, toolEnv } from "./env.js";
+import { describe, runEnd, secretMask, writeKnowledgeFiles, type RunHandle } from "./runner.js";
 import { createClaudioSdkServer } from "./sdk-tools.js";
 
 export type TestRunnerDeps = {
@@ -121,11 +124,13 @@ export async function runTest(script: TestScript, input: TestRunRequest, deps: T
   const human = deps.human ? deps.human(attachment) : undefined;
   const touched = trackTouchedPaths(attachment.context, request.instanceUrl);
 
+  // No selection: a script may name any role that fits the instance.
+  const { roles } = rolesForInstance(deps.config?.roles ?? {}, request.instanceUrl);
   const ctx: StepContext = {
     attachment,
     instanceUrl: request.instanceUrl,
-    roles: deps.config?.roles ?? {},
-    env: { ...process.env, ...(deps.roleEnv ?? {}) },
+    roles,
+    env: toolEnv(deps.config?.roles ?? {}, roles, deps.roleEnv),
     runTag: runTagOf(runId),
     extraAllowedHosts: [...(deps.config?.extraAllowedHosts ?? []), ...(script.allowedHosts ?? [])],
     allowAnyHost: script.allowAnyHost ?? false,
@@ -383,7 +388,6 @@ async function runTestAgent(a: {
 
   let knowledgeDir: string | null = null;
   if (a.deps.knowledge?.docs.length) knowledgeDir = writeKnowledgeFiles(join(a.runDir, "knowledge"), a.deps.knowledge);
-  const roleEnvVars = Object.values(a.deps.config?.roles ?? {}).flatMap((r) => [r.usernameEnv, r.passwordEnv]);
 
   // The agent may read its own run directory (knowledge base), nothing else: the cwd is Claudio's
   // repository, not the app under test.
@@ -419,27 +423,25 @@ async function runTestAgent(a: {
     allowDangerouslySkipPermissions: true,
     additionalDirectories: knowledgeDir ? [knowledgeDir] : [],
     abortController: a.abortController,
-    env: modelEnv(envWithout(process.env, roleEnvVars), a.deps.anthropicApiKey),
+    env: modelEnv(envWithout(process.env, roleEnvVars(a.deps.config?.roles ?? {})), a.deps.anthropicApiKey),
     stderr: (data) => appendFileSync(join(a.runDir, "claude-stderr.log"), data),
   };
   const fullPrompt = knowledgeDir && a.deps.knowledge ? `${a.prompt}\n\n${renderKnowledgeSection(knowledgeDir, a.deps.knowledge, "review")}` : a.prompt;
   a.store.writeFile(a.healing ? "prompt-heal.md" : "prompt.md", fullPrompt);
 
   let result: SDKResultMessage | undefined;
-  const errors: string[] = [];
-  let status: TestRunReport["status"] = "failed";
+  let error: unknown;
+  const mask = secretMask(a.ctx.attachment);
   try {
     for await (const m of query({ prompt: fullPrompt, options })) {
-      appendFileSync(join(a.runDir, "log.jsonl"), JSON.stringify(m) + "\n");
+      appendFileSync(join(a.runDir, "log.jsonl"), JSON.stringify(maskDeep(m, mask)) + "\n");
       describe(m, a.log);
       if (m.type === "result") result = m;
     }
-    status = a.deps.stopSignal?.aborted ? "aborted" : mapStatus(result);
-    if (result && result.subtype !== "success") errors.push(...result.errors);
   } catch (e) {
-    status = a.abortController.signal.aborted ? "aborted" : "failed";
-    errors.push(`agent error: ${(e as Error).message}`);
+    error = e;
   }
+  const { status, errors } = runEnd(result, error, Boolean(a.deps.stopSignal?.aborted || a.abortController.signal.aborted));
   return { status, costUsd: result?.total_cost_usd ?? 0, turns: result?.num_turns ?? 0, errors };
 }
 
@@ -452,7 +454,7 @@ export function learningsBlock(learnings: string[] | undefined, heading = "##"):
 }
 
 function scriptBlock(script: TestScript, request: TestRunRequest, deps: TestRunnerDeps): string {
-  const roles = Object.entries(deps.config?.roles ?? {});
+  const roles = Object.entries(rolesForInstance(deps.config?.roles ?? {}, request.instanceUrl).roles);
   return `# Test "${script.name}"
 
 ## What to do

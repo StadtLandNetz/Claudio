@@ -1,6 +1,6 @@
-import { blockingFindings, verdict, type ReportLike, type Severity } from '@claudio/core';
+import { blockingFindings, verdict, withTests, type ReportLike, type ReviewTestResult, type Severity, type Verdict } from '@claudio/core';
 
-/** A review as the repository overview counts it, with how people rated its findings. */
+/** A review as the repository overview counts it, with how people rated its findings and what its regression tests said. */
 export type StatReview = {
 	id: number;
 	prNumber: number;
@@ -19,12 +19,14 @@ export type StatReview = {
 		| null;
 	confirmed: string[];
 	dismissed: string[];
+	tests: ReviewTestResult[];
 };
 
 const FINISHED = new Set(['completed', 'budget_exceeded', 'max_turns']);
 const DAY = 86_400_000;
 const time = (d: Date | string) => (typeof d === 'string' ? Date.parse(d) : d.getTime());
 const finished = (r: StatReview) => FINISHED.has(r.status) && r.report !== null;
+const verdictOf = ({ report, dismissed, tests }: StatReview): Verdict => withTests(verdict(report!, report!.request.strictness, dismissed), tests, report!.status);
 
 /** Monday 00:00 UTC of the week that contains `d`. */
 export function weekStart(d: Date): Date {
@@ -57,7 +59,7 @@ export function weeklyHistory(reviews: StatReview[], weeks: number, now = new Da
 		b.dismissed += report.findings.filter((f) => r.dismissed.includes(f.id)).length;
 		b.blocking += blockingFindings(report, report.request.strictness, r.dismissed).length;
 		b.fixed += report.rechecks.filter((s) => s === 'fixed').length;
-		if (verdict(report, report.request.strictness, r.dismissed) === 'approve') b.approvals++;
+		if (verdictOf(r) === 'approve') b.approvals++;
 	}
 	return buckets;
 }
@@ -86,7 +88,7 @@ export function reviewStats(all: StatReview[], since: Date): RepoStats {
 	const reviews = all.filter((r) => finished(r) && time(r.createdAt) >= since.getTime());
 	const reports = reviews.map((r) => ({ r, report: r.report! }));
 	const findings = reports.reduce((n, { report }) => n + report.findings.length, 0);
-	const approvals = reports.filter(({ r, report }) => verdict(report, report.request.strictness, r.dismissed) === 'approve').length;
+	const approvals = reviews.filter((r) => verdictOf(r) === 'approve').length;
 	const rechecks = reports.flatMap(({ report }) => report.rechecks);
 	const fixed = rechecks.filter((s) => s === 'fixed').length;
 	const dismissed = reviews.reduce((n, r) => n + r.dismissed.length, 0);
@@ -124,7 +126,7 @@ export function pullState(pr: { headSha?: string | null }, reviewsOfPr: StatRevi
 	const done = reviewsOfPr.find(finished);
 	if (!done) return { state: 'unreviewed', review: latest };
 	if (pr.headSha && done.headSha && pr.headSha !== done.headSha) return { state: 'outdated', review: done };
-	return { state: verdict(done.report!, done.report!.request.strictness, done.dismissed), review: done };
+	return { state: verdictOf(done), review: done };
 }
 
 /** One row of the commit heatmap: commits (and lines) per week. */

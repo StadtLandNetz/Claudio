@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { changeRef } from '@claudio/core';
-	import { enhance } from '$app/forms';
+	import { changeRef, parseHostPatterns, roleFitsInstance } from '@claudio/core';
+	import { enhance, type SubmitFunction } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import Icon from '#lib/components/Icon.svelte';
 	import OutcomeBadge from '#lib/components/OutcomeBadge.svelte';
@@ -13,6 +13,7 @@
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n } from '#lib/i18n/index.js';
 	import { DEFAULT_TEST_BUDGET, isActive } from '#lib/labels.js';
+	import { tick } from 'svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -36,6 +37,13 @@
 	const saved = $derived(form && 'saved' in form ? form.saved : null);
 	const runningAnalysis = $derived(data.analyses.find((a) => isActive(a.status)));
 	let analyzing = $state(false);
+	// svelte-ignore state_referenced_locally
+	let analyzeUrl = $state(data.repo.defaultInstanceUrl);
+	const analyzeRoles = $derived.by(() => {
+		const fitting = data.roles.filter((r) => roleFitsInstance({ hosts: parseHostPatterns(r.hosts).patterns }, analyzeUrl));
+		const someBound = fitting.some((r) => r.hosts);
+		return fitting.map((r) => ({ name: r.name, ticked: !someBound || Boolean(r.hosts) }));
+	});
 	let runningTests = $state(false);
 
 	// Suite progress refreshes itself while runs are pending.
@@ -58,6 +66,23 @@
 		draft = p;
 		createOpen = true;
 	};
+
+	// Several roles in a row: the next new one starts with what it usually shares with the one just saved.
+	type RoleTemplate = Pick<(typeof data.roles)[number], 'loginPath' | 'hosts' | 'successUrlContains' | 'recipe'>;
+	let roleTemplate = $state.raw<RoleTemplate | null>(null);
+	// svelte-ignore state_referenced_locally
+	let newRoleOpen = $state(data.roles.length === 0);
+	let newRole = $state<HTMLElement>();
+	const roleSubmit =
+		(isNew: boolean): SubmitFunction =>
+		() =>
+		async ({ result, update }) => {
+			await update({ reset: false });
+			if (!isNew || result.type !== 'success') return;
+			roleTemplate = { ...(result.data?.template as RoleTemplate) };
+			await tick();
+			newRole?.querySelector<HTMLInputElement>('input[name="name"]')?.focus();
+		};
 
 	// The sticky header links to the parts of the long tabs.
 	const sections = $derived.by((): Section[] => {
@@ -420,16 +445,20 @@
 					{#if formError('analyze')}<p class="notice error" role="alert">{formError('analyze')}</p>{/if}
 					<label class="field">
 						<span>{i.t('repo.runningInstanceUrl')}</span>
-						<input type="url" name="instanceUrl" required value={data.repo.defaultInstanceUrl} placeholder="https://staging.example.de" />
+						<input type="url" name="instanceUrl" required bind:value={analyzeUrl} placeholder="https://staging.example.de" />
 						<small>{i.t('repo.runningInstanceHint')}</small>
 					</label>
 					<fieldset>
 						<legend>{i.t('repo.roles')}</legend>
-						<div class="options">
-							{#each data.roles as role (role.name)}
-								<label class="check"><input type="checkbox" name="roles" value={role.name} checked /> <span>{role.name}</span></label>
-							{/each}
-						</div>
+						{#if analyzeRoles.length}
+							<div class="options">
+								{#each analyzeRoles as role (role.name)}
+									<label class="check"><input type="checkbox" name="roles" value={role.name} checked={role.ticked} /> <span>{role.name}</span></label>
+								{/each}
+							</div>
+						{:else}
+							<p class="muted">{i.t(URL.canParse(analyzeUrl) ? 'review.noFittingRole' : 'review.rolesNeedInstance')}</p>
+						{/if}
 						<small>{i.t('repo.rolesAnalyzeHint')}</small>
 					</fieldset>
 					<div class="grid">
@@ -594,6 +623,11 @@
 				<input type="text" name="extraAllowedHosts" value={data.repo.extraAllowedHosts.join(', ')} placeholder="auth.example.de, login.example.com" />
 				<small>{i.t('repo.extraHostsHint')}</small>
 			</label>
+			<label class="field">
+				<span>{i.t('repo.testInstances')}</span>
+				<input type="text" name="testInstanceHosts" value={data.repo.testInstanceHosts.join(', ')} placeholder="*.preview.example.de" />
+				<small>{i.t('repo.testInstancesHint')}</small>
+			</label>
 			<label class="check">
 				<input type="checkbox" name="dataConfirmed" checked={data.repo.dataConfirmed} />
 				<span>
@@ -653,6 +687,12 @@
 					</div>
 					<div class="grid">
 						<label class="field">
+							<span>{i.t('review.scope')}</span>
+							<select name="autoScope">
+								{#each Object.entries(i.labels.scope) as [value, label] (value)}<option {value} selected={data.autoReview.scope === value}>{label}</option>{/each}
+							</select>
+						</label>
+						<label class="field">
 							<span>{i.t('repo.budget')}</span>
 							<select name="autoBudget">
 								{#each Object.entries(i.labels.budget) as [value, label] (value)}<option {value} selected={data.autoReview.budget === value}>{label}</option>{/each}
@@ -671,10 +711,13 @@
 								<option value="all" selected={data.autoReview.runTests && data.autoReview.testSelection === 'all'}>{i.t('repo.autoTestsAll')}</option>
 								<option value="none" selected={!data.autoReview.runTests}>{i.t('review.testsNone')}</option>
 							</select>
+							<small>{i.t('review.testsIndependent')}</small>
 						</label>
 					</div>
 					<label class="check"><input type="checkbox" name="autoComment" checked={data.autoReview.postComment} /> <span>{i.t('repo.autoComment')}</span></label>
 					<label class="check"><input type="checkbox" name="autoFollowUp" checked={data.autoReview.followUp !== false} /> <span>{i.t('repo.autoFollowUp')} <span class="faint">{i.t('repo.autoFollowUpHint')}</span></span></label>
+					<label class="check"><input type="checkbox" name="autoUnattended" checked={data.autoReview.unattended} /> <span>{i.t('review.unattended')} <span class="faint">{i.t('review.unattendedHint')}</span></span></label>
+					<label class="check"><input type="checkbox" name="autoLaterState" checked={data.autoReview.laterState} /> <span>{i.t('review.laterState')} <span class="faint">{i.t('review.laterStateHint')}</span></span></label>
 					<ViewportChoice selected={data.autoReview.viewports ?? ['desktop']} />
 				</fieldset>
 				<div class="actions">
@@ -850,7 +893,7 @@
 				<details class="sheet role">
 					<summary>
 						<strong>{role.name}</strong>
-						<span class="faint">{role.description || i.t('repo.noDescription')}, {role.username}</span>
+						<span class="faint">{role.description || i.t('repo.noDescription')}, {role.username}{#if role.hosts}, {i.t('repo.roleHostsFor', { hosts: role.hosts })}{/if}</span>
 						{#if saved === `role:${role.name}`}<span class="ok" role="status">{i.t('repo.saved')}</span>{/if}
 					</summary>
 					{@render roleForm(role)}
@@ -860,9 +903,9 @@
 					</form>
 				</details>
 			{/each}
-			<details class="sheet role" open={data.roles.length === 0}>
+			<details class="sheet role" bind:open={newRoleOpen} bind:this={newRole}>
 				<summary><strong>{i.t('repo.newRole')}</strong></summary>
-				{@render roleForm(null)}
+				{#key roleTemplate}{@render roleForm(null)}{/key}
 			</details>
 		</div>
 	</section>
@@ -935,7 +978,8 @@
 {/if}
 
 {#snippet roleForm(role: (typeof data.roles)[number] | null)}
-	<form method="POST" action="?tab=settings&/role" use:enhance={() => ({ update }) => update({ reset: !role })} class="fields">
+	{@const shared = role ?? roleTemplate}
+	<form method="POST" action="?tab=settings&/role" use:enhance={roleSubmit(!role)} class="fields">
 		<div class="grid">
 			<label class="field">
 				<span>{i.t('repo.name')}</span>
@@ -944,6 +988,12 @@
 			<label class="field">
 				<span>{i.t('repo.description')}</span>
 				<input type="text" name="description" value={role?.description ?? ''} placeholder={i.t('repo.descriptionPlaceholder')} />
+				<small>{i.t('repo.descriptionHint')}</small>
+			</label>
+			<label class="field">
+				<span>{i.t('repo.roleHosts')}</span>
+				<input type="text" name="hosts" value={shared?.hosts ?? ''} placeholder="*.preview.example.de" />
+				<small>{i.t('repo.roleHostsHint')}</small>
 			</label>
 			<label class="field">
 				<span>{i.t('repo.username')}</span>
@@ -961,16 +1011,16 @@
 			</label>
 			<label class="field">
 				<span>{i.t('repo.loginPath')}</span>
-				<input type="text" name="loginPath" value={role?.loginPath ?? '/login'} />
+				<input type="text" name="loginPath" value={shared?.loginPath ?? '/login'} />
 			</label>
 			<label class="field">
 				<span>{i.t('repo.successUrl')}</span>
-				<input type="text" name="successUrlContains" value={role?.successUrlContains ?? ''} placeholder="/dashboard" />
+				<input type="text" name="successUrlContains" value={shared?.successUrlContains ?? ''} placeholder="/dashboard" />
 			</label>
 		</div>
 		<label class="field">
 			<span>{i.t('repo.recipe')}</span>
-			<textarea name="recipe" rows="3" class="code" placeholder={'[{ "action": "goto", "url": "/login" }, …]'}>{role?.recipe ?? ''}</textarea>
+			<textarea name="recipe" rows="3" class="code" placeholder={'[{ "action": "goto", "url": "/login" }, …]'}>{shared?.recipe ?? ''}</textarea>
 			<small>{i.t('repo.recipeHint')}</small>
 		</label>
 		<div class="actions"><button class="btn primary" type="submit">{role ? i.t('repo.saveRole') : i.t('repo.createRole')}</button></div>
@@ -1051,6 +1101,7 @@
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
 		gap: 0.9rem;
+		align-items: start;
 	}
 	.ok {
 		color: var(--pass);
@@ -1255,7 +1306,7 @@
 		margin-bottom: 0.75rem;
 	}
 	.field.inline {
-		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(6rem, 1fr) auto;
 		align-items: center;
 	}
 	.field.inline > span {
@@ -1263,6 +1314,8 @@
 	}
 	.field.inline select {
 		width: auto;
+		min-width: 0;
+		max-width: 100%;
 	}
 	.warn {
 		display: block;

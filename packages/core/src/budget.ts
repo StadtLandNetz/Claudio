@@ -142,6 +142,21 @@ export function capBudget<P extends { maxBudgetUsd: number }>(profile: P, remain
   return { ...profile, maxBudgetUsd: Math.max(0.05, Math.min(profile.maxBudgetUsd, remainingUsd)) };
 }
 
+/** How much of a run's budget is used, by its scarcest part. */
+export type BudgetStage = "ok" | "half" | "low" | "wrap_up";
+
+/**
+ * Money and turns end a run hard, so they lead to wrapping up in time. Browser steps do not:
+ * past their limit only the browser tools stop. `usd` is null when the running cost is unknown.
+ */
+export function budgetStage(used: { usd: number | null; turns: number; steps: number }, profile: BudgetProfile): BudgetStage {
+  const hard = Math.max((used.usd ?? 0) / profile.maxBudgetUsd, used.turns / profile.maxTurns);
+  const share = Math.max(hard, used.steps / profile.maxBrowserSteps);
+  if (hard >= 0.9) return "wrap_up";
+
+  return share >= 0.75 ? "low" : share >= 0.5 ? "half" : "ok";
+}
+
 export function budgetProfile(tier: BudgetTier, modelOverride?: string): BudgetProfile {
   const base = BUDGET_TIERS[tier];
   return modelOverride ? { ...base, orchestratorModel: modelOverride } : base;

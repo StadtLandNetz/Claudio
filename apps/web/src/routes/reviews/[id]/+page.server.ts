@@ -1,5 +1,5 @@
 import { error, fail } from '@sveltejs/kit';
-import { REVIEW_SUPERSEDED, StrictnessSchema, blockingFindings, renderPrComment, sortBySeverity, verdict, withTests, type FindingNote, type ReviewTestResult, type Provider, type Strictness, type Verdict, repoPath } from '@claudio/core';
+import { REVIEW_SUPERSEDED, StrictnessSchema, blockingFindings, renderPrComment, sortBySeverity, uncheckedCriteria, verdict, withTests, type FindingNote, type ReviewTestResult, type Provider, type Strictness, type Verdict, repoPath } from '@claudio/core';
 import {
 	addFindingActivity,
 	addLesson,
@@ -13,6 +13,7 @@ import {
 	providerLogins,
 	listTestRuns,
 	openHumanRequest,
+	previousReviewOf,
 	rateFinding,
 	removeLesson,
 	setFindingIssue,
@@ -133,8 +134,12 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 	// The timeline also works from the worker's copy in the database, kept like the screenshots.
 	const traceUrl = review.runId && available('trace.zip') ? runFileUrl(review.runId, 'trace.zip') : null;
 	const timeline = Boolean(review.runId && (traceUrl || available(TRACE_INDEX_PATH)));
-	const currentVerdict = report ? withTests(verdict(report, strictness, dismissed), tests) : null;
+	const currentVerdict = report ? withTests(verdict(report, strictness, dismissed), tests, report.status) : null;
 	const history = report ? await prHistory(review, strictness, currentVerdict) : [];
+	const canWrite = review.level === 'write' || review.level === 'admin';
+	const unchecked = report ? uncheckedCriteria(report).unchecked : 0;
+	// A new review builds on the latest finished one, so only that one can be continued.
+	const canContinue = canWrite && unchecked > 0 && (await previousReviewOf(db(), review.repoId, review.prNumber))?.id === review.id;
 
 	return {
 		review: {
@@ -167,7 +172,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		noteCount: notes.length,
 		strictness,
 		viewerAvailable: viewerAvailable(),
-		canWrite: review.level === 'write' || review.level === 'admin',
+		canWrite,
+		canContinue,
 		report: report
 			? {
 					pr: report.pr,
@@ -257,7 +263,7 @@ export const actions: Actions = {
 		const body = renderPrComment(review.report, `${publicBaseUrl(url)}/reviews/${review.id}`, { strictness, dismissedIds: dismissed, tests, notes });
 		try {
 			// Blocking findings become a "changes requested" review, like after automated runs.
-			const requestChanges = withTests(verdict(review.report, strictness, dismissed), tests) === 'request_changes';
+			const requestChanges = withTests(verdict(review.report, strictness, dismissed), tests, review.report.status) === 'request_changes';
 			const lang = review.report.request.language;
 			const posted = await writer.forge.postReview(review.repo, review.prNumber, body, requestChanges, REVIEW_SUPERSEDED[lang]);
 			await setReviewCommentUrl(db(), review.id, posted.url);
