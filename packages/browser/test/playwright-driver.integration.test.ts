@@ -3,7 +3,7 @@
  * Runs only when CLAUDIO_INTEGRATION=1 (needs a Chromium: bundled or CLAUDIO_CHROMIUM_PATH).
  */
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -44,6 +44,10 @@ describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
             res.end(`<div role="alert">Falsche Zugangsdaten</div><form method="post"><input name="email" type="email"><input name="password" type="password"><button>Login</button></form>`);
           }
         });
+      } else if (url.pathname === "/plain") {
+        // Sends the login as multipart and logs it, then the form goes into the address: it has no method.
+        res.setHeader("content-type", "text/html");
+        res.end(`<form onsubmit="const f = new FormData(this); console.log('sent', Object.fromEntries(f)); fetch('/api/login', { method: 'POST', body: f, keepalive: true })"><input name="email" type="email"><input name="password" type="password"><button>Login</button></form>`);
       } else if (url.pathname === "/dashboard") {
         res.setHeader("content-type", "text/html");
         res.end(`<h1>Dashboard</h1><script>fetch('/api/broken'); console.error('boom');</script>`);
@@ -73,6 +77,7 @@ describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
         driver: "playwright",
         roles: {
           admin: { usernameEnv: "IT_USER", passwordEnv: "IT_PASS", loginPath: "/login", successUrlContains: "/dashboard" },
+          plain: { usernameEnv: "IT_USER", passwordEnv: "IT_PASS", loginPath: "/plain" },
           wrong: { usernameEnv: "IT_USER", passwordEnv: "IT_BAD", loginPath: "/login" },
         },
       }).map((t) => [t.name, t]),
@@ -99,11 +104,27 @@ describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
     expect(msg).not.toContain("Falsch-0815");
   }, 60_000);
 
+  it("keeps the password of a login form without a method out of everything the agent reads", async () => {
+    const said = [
+      await tools.login_as!.handler({ role: "plain" }),
+      await tools.capture_evidence!.handler({ label: "Login" }),
+      await tools.get_network!.handler({ onlyErrors: false, onlyApi: true, limit: 40, includeBodies: true }),
+      await tools.get_console!.handler({ level: "all", limit: 40 }),
+    ].join("\n");
+    expect(said).toContain("/api/login");
+    expect(said).toContain("[log] sent");
+    for (const form of encodings(PASSWORD)) expect(said).not.toContain(form);
+  }, 60_000);
+
   it("writes console, network and trace files on close", async () => {
     await session.close();
     expect(existsSync(join(runDir, "console.json"))).toBe(true);
     expect(existsSync(join(runDir, "network.json"))).toBe(true);
     expect(readdirSync(runDir).filter((name) => name.startsWith("trace"))).toEqual(["trace.zip"]);
+    for (const name of ["console.json", "network.json", "evidence.json"]) {
+      const content = readFileSync(join(runDir, name), "utf8");
+      for (const form of encodings(PASSWORD)) expect(content, name).not.toContain(form);
+    }
   }, 60_000);
 
   it("keeps the passwords out of the trace, which still shows what came after the logins", async () => {

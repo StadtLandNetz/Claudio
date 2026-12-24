@@ -4,15 +4,15 @@ type BoundRole = { hosts?: readonly string[] | null };
 
 /**
  * Host patterns a person typed: exact hosts or with * as wildcard (*.review.example.com).
- * Scheme, port and path are dropped. What cannot be a host comes back in `invalid`: ignoring
- * it silently would leave a role valid everywhere.
+ * Scheme and path are dropped; a port stays and then has to match, too. What cannot be a host
+ * comes back in `invalid`: ignoring it silently would leave a role valid everywhere.
  */
 export function parseHostPatterns(input: string): { patterns: string[]; invalid: string[] } {
   const patterns = new Set<string>();
   const invalid: string[] = [];
   for (const typed of input.split(/[\s,;]+/).filter(Boolean)) {
-    const host = typed.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/:?#].*$/, "");
-    if (host === "localhost" || (/^[a-z0-9*-]+(\.[a-z0-9*-]+)+$/.test(host) && /[a-z0-9]/.test(host))) patterns.add(host);
+    const host = typed.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/?#].*$/, "");
+    if (/^(?:localhost|(?=[^:]*[a-z0-9])[a-z0-9*-]+(?:\.[a-z0-9*-]+)+)(?::\d{1,5})?$/.test(host)) patterns.add(host);
     else invalid.push(typed);
   }
   return { patterns: [...patterns], invalid };
@@ -37,11 +37,15 @@ export function hostMatches(host: string, pattern: string): boolean {
   return true;
 }
 
-/** Whether the instance is one of these hosts. Without patterns, or with an address that is none: no. */
+/** Whether the instance is one of these hosts, on any port unless the pattern names one. Without patterns, or with an address that is none: no. */
 export function instanceMatches(instanceUrl: string, patterns?: readonly string[] | null): boolean {
   if (!patterns?.length || !URL.canParse(instanceUrl)) return false;
-  const { hostname } = new URL(instanceUrl);
-  return patterns.some((pattern) => hostMatches(hostname, pattern));
+  const { hostname, protocol, port } = new URL(instanceUrl);
+  const actualPort = port || (protocol === "http:" ? "80" : "443");
+  return patterns.some((pattern) => {
+    const [host, wantedPort] = pattern.split(":");
+    return hostMatches(hostname, host!) && (!wantedPort || wantedPort === actualPort);
+  });
 }
 
 /** Whether a role may be used on the instance: bound roles only on their hosts, the others everywhere. */

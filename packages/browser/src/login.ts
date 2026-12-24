@@ -1,7 +1,7 @@
 import type { BrowserContext, Locator, Page } from "playwright";
 import type { Credentials, RoleConfig } from "@claudio/core";
 import type { BrowserAttachment } from "./driver.js";
-import { encodings } from "./secrets.js";
+import { hideEverywhere, maskSecrets } from "./secrets.js";
 
 export type LoginResult = { ok: true; finalUrl: string; page: Page } | { ok: false; error: string; finalUrl?: string };
 
@@ -10,10 +10,11 @@ const SIGN_IN_TIMEOUT_MS = 20_000;
 /** Ends the session of the current role and logs another one in, without leaving its password anywhere the run records. */
 export async function switchRole(attachment: BrowserAttachment, instanceUrl: string, role: RoleConfig, creds: Credentials): Promise<LoginResult> {
   attachment.capture.hideSecret(creds.password);
-  const login = async () => {
-    await attachment.context.clearCookies().catch(() => undefined);
-    return loginWithRole(attachment.context, instanceUrl, role, creds);
-  };
+  const login = () =>
+    attachment.capture.duringLogin(async () => {
+      await attachment.context.clearCookies().catch(() => undefined);
+      return loginWithRole(attachment.context, instanceUrl, role, creds);
+    });
   return attachment.trace ? attachment.trace.pausedDuring(login) : login();
 }
 
@@ -31,9 +32,19 @@ export async function loginWithRole(
   const page = context.pages().filter((p) => !p.isClosed()).at(-1) ?? (await context.newPage());
   const result = await signIn(page, instanceUrl, role, creds);
   // A failed login leaves the filled form open, and a snapshot of the page prints what is in its fields.
-  const clean = await clearPassword(page, creds.password).catch(() => false);
-  if (!result.ok && !clean) await page.goto("about:blank").catch(() => undefined);
+  const fieldsClean = await clearPassword(page, creds.password).catch(() => false);
+  const addressClean = await clearAddress(page, creds.password).catch(() => false);
+  if ((!result.ok && !fieldsClean) || !addressClean) await page.goto("about:blank").catch(() => undefined);
   return result;
+}
+
+/** A form without a method puts the password into the address. False when it is still there. */
+async function clearAddress(page: Page, password: string): Promise<boolean> {
+  const clean = () => maskSecrets(page.url(), [password]) === page.url();
+  if (clean()) return true;
+  // Not history.replaceState: the app's router may have replaced that with its own.
+  await page.evaluate((url) => History.prototype.replaceState.call(history, history.state, "", url), maskSecrets(page.url(), [password]));
+  return clean();
 }
 
 async function signIn(page: Page, instanceUrl: string, role: RoleConfig, creds: Credentials): Promise<LoginResult> {
@@ -257,13 +268,15 @@ async function asksForCode(page: Page, role: RoleConfig): Promise<boolean> {
 /** Waits until the app has signed the role in. Returns what is wrong when it does not. */
 async function waitUntilSignedIn(page: Page, role: RoleConfig, { formMustBeGone }: { formMustBeGone: boolean }): Promise<string | null> {
   const deadline = Date.now() + SIGN_IN_TIMEOUT_MS;
+  // A page that is just being replaced by the next one cannot be read: nothing is decided yet.
+  const check = () => signInProblem(page, role, formMustBeGone).catch((e: Error) => `The page after the login could not be read: ${e.message}`);
   for (;;) {
-    let problem = await signInProblem(page, role, formMustBeGone);
+    let problem = await check();
     if (!problem) {
       // A form that is only replaced by a spinner, or a code page that is still loading, looks like success at first.
       await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
       await page.waitForTimeout(500);
-      problem = await signInProblem(page, role, formMustBeGone);
+      problem = await check();
       if (!problem) return null;
     }
     if (problem === ONE_TIME_CODE || Date.now() > deadline) return problem;
@@ -290,8 +303,7 @@ async function visibleErrorText(page: Page): Promise<string> {
 }
 
 function scrub(text: string, { username, password }: Credentials): string {
-  const hide = (s: string, secret: string, by: string) => encodings(secret).reduce((out, form) => out.split(form).join(by), s);
-  return hide(hide(text, password, "***"), username, "<user>");
+  return hideEverywhere(hideEverywhere(text, password), username, "<user>");
 }
 
 function safeUrl(page: Page, creds: Credentials): string | undefined {

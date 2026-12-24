@@ -114,8 +114,9 @@ export function createClaudioTools(ctx: ToolContext): ClaudioTool<any>[] {
       const file = join(store.evidenceDir, `${id}-${safe}.png`);
       await page.screenshot({ path: file, fullPage: false });
       const viewport = ctx.attachment?.viewport?.current();
-      store.addEvidence({ id, kind: "screenshot", label, path: relative(ctx.runDir, file), note, pageUrl: page.url(), ...(viewport === "mobile" ? { viewport } : {}) });
-      return `Evidence ${id} captured: ${relative(ctx.runDir, file)} (${page.url()}).`;
+      const pageUrl = ctx.attachment!.capture.mask(page.url());
+      store.addEvidence({ id, kind: "screenshot", label, path: relative(ctx.runDir, file), note, pageUrl, ...(viewport === "mobile" ? { viewport } : {}) });
+      return `Evidence ${id} captured: ${relative(ctx.runDir, file)} (${pageUrl}).`;
     },
   });
 

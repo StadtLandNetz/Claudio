@@ -102,7 +102,7 @@ describe('zip reader', () => {
 		expect(await readZipEntry(dir, '0.trace')).toEqual(specs[0]!.data);
 		expect(await readZipEntry(dir, '1.trace')).toEqual(second[0]!.data);
 		expect(await readZipEntry(dir, 'empty.dat')).toEqual(Buffer.alloc(0));
-		expect(await readZipEntry(dir, 'big.bin')).toEqual(second[2]!.data);
+		expect((await readZipEntry(dir, 'big.bin'))!.equals(second[2]!.data)).toBe(true);
 		expect(dir.entries.get('0.trace')?.crc32).toBe(crc32(specs[0]!.data));
 	});
 

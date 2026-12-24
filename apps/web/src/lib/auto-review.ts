@@ -33,13 +33,15 @@ export type AutoReviewInput = {
 
 /**
  * The request of a review that a comment, label, push or deployment starts. Without a usable
- * role nothing starts: another role than the chosen ones is never used instead.
+ * role nothing starts: another role than the chosen ones is never used instead. Chosen roles that
+ * were deleted do not count, because the settings do not show them either.
  */
 export function autoReviewRequest(input: AutoReviewInput): { request: ReviewRequest } | { invalid: string } | { noRole: 'chosen' | 'any' } {
 	const defaults = { ...DEFAULT_AUTO_REVIEW, ...input.defaults };
 	const fitting = input.roles.filter((role) => roleFitsInstance(role, input.instanceUrl)).map((role) => role.name);
-	const roles = defaults.roles.filter((name) => fitting.includes(name));
-	if (defaults.roles.length && !roles.length) return { noRole: 'chosen' };
+	const chosen = defaults.roles.filter((name) => input.roles.some((role) => role.name === name));
+	const roles = chosen.filter((name) => fitting.includes(name));
+	if (chosen.length && !roles.length) return { noRole: 'chosen' };
 	if (input.roles.length && !fitting.length) return { noRole: 'any' };
 	const parsed = ReviewRequestSchema.safeParse({
 		repo: input.repo,

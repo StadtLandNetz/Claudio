@@ -51,8 +51,12 @@ describe('the request of an automatic review', () => {
 
 	it('does not start with other roles than the chosen ones', () => {
 		expect(build({ defaults: { roles: ['planner'] }, instanceUrl: 'https://app.example.com' })).toEqual({ noRole: 'chosen' });
-		expect(build({ defaults: { roles: ['gone'] } })).toEqual({ noRole: 'chosen' });
+		expect(build({ defaults: { roles: ['planner', 'gone'] }, instanceUrl: 'https://app.example.com' })).toEqual({ noRole: 'chosen' });
 		expect(build({ roles: [planner], instanceUrl: 'https://app.example.com' })).toEqual({ noRole: 'any' });
+	});
+
+	it('goes on without a choice when every chosen role was deleted, as the settings show it', () => {
+		expect(request({ defaults: { roles: ['gone'] } }).roles).toEqual([]);
 	});
 
 	it('neither clones nor comments for the demo, and names what is invalid', () => {

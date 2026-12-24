@@ -385,13 +385,21 @@ export function completeFollowUp(store: RunStore, f: FollowUpContext, confirmed?
       if (!taken.has(number)) carry(number, confirmed[number - 1]!, earlier);
     });
   } else {
-    const tested = new Set(results.map((a) => criterionKey(a.criterion)));
-    let free = Math.max(f.criteria.length, ...f.criteria.map((c) => c.number ?? 0), ...results.map((a) => a.number ?? 0));
-    f.criteria.forEach((c, k) => {
-      if (tested.has(criterionKey(c.criterion))) return;
-      const number = c.number ?? k + 1;
-      carry(taken.has(number) ? ++free : number, c.criterion, c);
-    });
+    const earlier = f.criteria.map((c, k) => ({ ...c, number: c.number ?? k + 1 }));
+    let free = Math.max(...earlier.map((c) => c.number), ...results.map((a) => a.number ?? 0));
+    // Each result stands for one earlier criterion with its text: the one with its number, else the first without a result.
+    const left = [...results];
+    const take = (c: (typeof earlier)[number], sameNumber: boolean) => {
+      const at = left.findIndex((a) => criterionKey(a.criterion) === criterionKey(c.criterion) && (!sameNumber || a.number === c.number));
+      return at < 0 ? undefined : left.splice(at, 1)[0];
+    };
+    for (const c of earlier.filter((c) => !take(c, true))) {
+      const result = take(c, false);
+      if (result?.number) continue;
+      const number = taken.has(c.number) ? ++free : c.number;
+      if (result) store.recordAcResult({ ...result, number });
+      else carry(number, c.criterion, c);
+    }
   }
   return { reviewId: f.reviewId, headSha: f.headSha, changedFiles: f.changedFiles, rechecks: store.rechecks() };
 }

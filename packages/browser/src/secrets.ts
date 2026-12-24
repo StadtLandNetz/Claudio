@@ -4,14 +4,28 @@ export function encodings(secret: string): string[] {
   return [...new Set([secret, percent, percent.replace(/%20/g, "+"), new URLSearchParams({ v: secret }).toString().slice(2)])];
 }
 
+/** Replaces a secret wherever it stands, also inside a longer word. */
+export function hideEverywhere(text: string, secret: string, by = "***"): string {
+  return encodings(secret).reduce((out, form) => out.split(form).join(by), text);
+}
+
+/** What can follow a value in an address, a form body or a text that quotes one. */
+const VALUE_END = /^(?:$|[&#\s"'`()<>\],;\\])/;
+const insideJsonString = (text: string) => JSON.stringify(text).slice(1, -1);
+
 /** Replaces passwords where they stand as a whole value: a password can also be an ordinary word of the app. */
 export function maskSecrets(text: string, secrets: Iterable<string>): string {
   let out = text;
   for (const secret of secrets) {
-    out = out.split(JSON.stringify(secret)).join('"***"');
+    let quoted = JSON.stringify(secret);
+    let hidden = '"***"';
+    // A JSON string can hold JSON or a GraphQL query again, with its quotes escaped.
+    for (let depth = 0; depth < 3; depth++) {
+      out = out.split(quoted).join(hidden);
+      [quoted, hidden] = [insideJsonString(quoted), insideJsonString(hidden)];
+    }
     for (const form of encodings(secret)) {
-      out = out.replaceAll(`=${form}&`, "=***&");
-      if (out.endsWith(`=${form}`)) out = `${out.slice(0, -form.length)}***`;
+      out = out.split(`=${form}`).reduce((before, after) => `${before}=${VALUE_END.test(after) ? "***" : form}${after}`);
     }
     // A field in a snapshot of Playwright MCP: `- textbox "Password" [ref=e4]: …`
     out = out.replaceAll(`]: ${secret}\n`, "]: ***\n");

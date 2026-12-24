@@ -112,6 +112,17 @@ describe("re-review records", () => {
     expect(store.acResults().map((a) => [a.number, a.status])).toEqual([[1, "passed"], [2, "passed"], [3, "failed"]]);
   });
 
+  it.each([
+    ["with its number", 3, [[1, "failed"], [2, "passed"], [3, "passed"]]],
+    ["without a number", undefined, [[1, "passed"], [2, "passed"], [3, "not_testable"]]],
+  ])("keeps the other result of a text that occurs twice when the list is not fixed (%s)", (_, number, expected) => {
+    const store = new RunStore(mkdtempSync(join(tmpdir(), "claudio-followup-")));
+    const earlier = (["failed", "passed", "not_testable"] as const).map((status, k) => ({ number: k + 1, criterion: k === 1 ? "X" : "Speichern", status, notes: "" }));
+    store.recordAcResult({ number, criterion: "Speichern", status: "passed", notes: "", evidenceIds: [] });
+    completeFollowUp(store, { ...ctx, findings: [], criteria: earlier });
+    expect(store.acResults().map((a) => [a.number, a.status])).toEqual(expected);
+  });
+
   it("keeps an earlier result when the agent gave its number to another criterion", () => {
     const store = new RunStore(mkdtempSync(join(tmpdir(), "claudio-followup-")));
     store.recordAcResult({ number: 1, criterion: "Neues Kriterium", status: "passed", notes: "", evidenceIds: [] });

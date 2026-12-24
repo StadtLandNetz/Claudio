@@ -1,5 +1,5 @@
 import type { BrowserContext, Page, Request as PwRequest } from "playwright";
-import { maskSecrets } from "./secrets.js";
+import { hideEverywhere, maskSecrets } from "./secrets.js";
 
 export type ConsoleEntry = {
   seq: number;
@@ -40,6 +40,7 @@ export class CaptureBuffer {
   private pending = new Map<PwRequest, NetworkEntry>();
   private attachedPages = new WeakSet<Page>();
   private secrets = new Set<string>();
+  private loginRunning = false;
 
   /** Keeps a password out of everything the agent can read about the browser. */
   hideSecret(secret: string): void {
@@ -48,6 +49,20 @@ export class CaptureBuffer {
 
   mask(text: string): string {
     return maskSecrets(text, this.secrets);
+  }
+
+  /** While a login runs, the app can send and log the password in any form, so request bodies are left out. */
+  async duringLogin<T>(work: () => Promise<T>): Promise<T> {
+    this.loginRunning = true;
+    try {
+      return await work();
+    } finally {
+      this.loginRunning = false;
+    }
+  }
+
+  private maskLog(text: string): string {
+    return this.loginRunning ? [...this.secrets].reduce((out, secret) => hideEverywhere(out, secret), text) : this.mask(text);
   }
 
   attach(context: BrowserContext): void {
@@ -64,7 +79,7 @@ export class CaptureBuffer {
         seq: ++this.seq,
         ts: new Date().toISOString(),
         level: msg.type(),
-        text: this.mask(msg.text()),
+        text: this.maskLog(msg.text()),
         pageUrl: this.mask(safeUrl(page)),
         location: loc.url ? `${this.mask(loc.url)}:${loc.lineNumber}` : undefined,
       });
@@ -74,7 +89,7 @@ export class CaptureBuffer {
         seq: ++this.seq,
         ts: new Date().toISOString(),
         level: "pageerror",
-        text: this.mask(err.message),
+        text: this.maskLog(err.message),
         pageUrl: this.mask(safeUrl(page)),
       });
     });
@@ -89,7 +104,7 @@ export class CaptureBuffer {
       };
       if (API_TYPES.has(req.resourceType())) {
         const body = req.postData();
-        if (body) entry.requestBody = truncate(this.mask(body), BODY_LIMIT);
+        if (body) entry.requestBody = this.loginRunning ? "[not recorded during a login]" : truncate(this.mask(body), BODY_LIMIT);
       }
       this.pending.set(req, entry);
       this.network.push(entry);

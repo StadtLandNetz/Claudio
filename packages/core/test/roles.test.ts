@@ -5,13 +5,18 @@ const role = (hosts: string[] = []): RoleConfig => ({ usernameEnv: "U", password
 const PREVIEW = "https://pr-12.preview.example.com/app";
 
 describe("host patterns", () => {
-  it("strips what is not part of the host and names what is none", () => {
-    expect(parseHostPatterns("https://App.example.com:8443/login, *.preview.example.com; localhost\n*.preview.example.com")).toEqual({
-      patterns: ["app.example.com", "*.preview.example.com", "localhost"],
+  it("keeps host and port of an address and names what is no host", () => {
+    expect(parseHostPatterns("https://App.example.com:8443/login?x=1, *.preview.example.com; localhost\n*.preview.example.com")).toEqual({
+      patterns: ["app.example.com:8443", "*.preview.example.com", "localhost"],
       invalid: [],
     });
     expect(parseHostPatterns("* *.* preview exa_mple.com")).toEqual({ patterns: [], invalid: ["*", "*.*", "preview", "exa_mple.com"] });
     expect(parseHostPatterns("  ")).toEqual({ patterns: [], invalid: [] });
+    // The host would be the user name.
+    expect(parseHostPatterns("https://claudio.test:pw@preview.example.com app.example.com:x")).toEqual({
+      patterns: [],
+      invalid: ["https://claudio.test:pw@preview.example.com", "app.example.com:x"],
+    });
   });
 
   it("matches the whole host", () => {
@@ -35,6 +40,15 @@ describe("host patterns", () => {
     expect(instanceMatches(PREVIEW, [])).toBe(false);
     expect(instanceMatches(PREVIEW, null)).toBe(false);
     expect(instanceMatches("pr-12", ["*.preview.example.com"])).toBe(false);
+  });
+
+  it("compares the port only when the pattern names one", () => {
+    const test = parseHostPatterns("https://app.example.com:8443").patterns;
+    expect(instanceMatches("https://app.example.com:8443/trips", test)).toBe(true);
+    expect(instanceMatches("https://app.example.com", test)).toBe(false);
+    expect(instanceMatches("https://app.example.com:8443", ["app.example.com"])).toBe(true);
+    expect(instanceMatches("https://app.example.com", ["app.example.com:443"])).toBe(true);
+    expect(instanceMatches("http://app.example.com", ["*.example.com:80"])).toBe(true);
   });
 
   it("lets only unbound roles in when the address is unreadable", () => {

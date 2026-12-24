@@ -55,6 +55,10 @@ const PAGES: Record<string, string> = {
   "/check": `<!doctype html><body><form><input type="text" name="user_otp"><button>Weiter</button></form></body>`,
   "/area": `<!doctype html><body><form action="/area/trips">${FIELDS}<button>Login</button></form></body>`,
   "/area/trips": `<!doctype html><body><h1>Fahrten</h1><input type="search" name="q"><input name="zip" inputmode="numeric" maxlength="5"></body>`,
+  // Loads the next page itself once the server has answered.
+  "/reload": `<!doctype html><body><form onsubmit="event.preventDefault();fetch('/home').then(() => (location.href = '/home'))">${FIELDS}<button>Login</button></form></body>`,
+  // The submit handler is missing, so the browser puts the fields into the address.
+  "/plain": `<!doctype html><body><form>${FIELDS}<button>Login</button></form></body>`,
   "/home": "<!doctype html><body><h1>Start</h1></body>",
   "/requests": `<!doctype html><body><nav>Cookies</nav><main><p>Urlaub von Anna</p><button onclick="document.title='rejected'">Ablehnen</button></main></body>`,
 };
@@ -110,6 +114,23 @@ describe.skipIf(!enabled)("login (integration)", () => {
   it("uses the button of the login form when the page has another form", async () => {
     expect(await loginWithRole(context, instanceUrl, role("/two-forms"), creds)).toMatchObject({ ok: true });
     expect(await title()).not.toBe("searched");
+  }, 60_000);
+
+  it("signs in while the app is just loading the next page", async () => {
+    for (let run = 0; run < 8; run++) {
+      expect(await loginWithRole(context, instanceUrl, role("/reload"), creds)).toMatchObject({ ok: true, finalUrl: `${instanceUrl}/home` });
+    }
+  }, 60_000);
+
+  it.each([
+    ["/plain", false],
+    ["/show-password", true],
+  ])("takes the password out of the address that a form without a method leaves (%s)", async (path, ok) => {
+    const result = await loginWithRole(context, instanceUrl, role(path), creds);
+    const page = context.pages().at(-1)!;
+    expect(result).toMatchObject({ ok, finalUrl: expect.stringContaining("password=***") });
+    expect(page.url()).toContain("password=***");
+    expect(await page.evaluate(() => location.href)).toBe(page.url());
   }, 60_000);
 
   it("reports the app's message for a wrong password, without the credentials", async () => {

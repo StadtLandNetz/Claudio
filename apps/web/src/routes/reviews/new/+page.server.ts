@@ -61,8 +61,10 @@ async function previousOf(repoId: number, prNumber: number) {
 	};
 }
 
+type SuggestedInstance = { url: string; source: string | null; note?: string };
+
 /** Pre-fills the instance: the PR's GitHub deployment, the URL template, or the repo's default instance. */
-async function suggestedInstance(ctx: Awaited<ReturnType<typeof context>>, user: App.Locals['user'], t: I18n['t']): Promise<{ url: string; source: string | null; note?: string }> {
+async function suggestedInstance(ctx: Awaited<ReturnType<typeof context>>, user: App.Locals['user'], t: I18n['t']): Promise<SuggestedInstance> {
 	const { repo, pr, prNumber, fixture } = ctx;
 	const fallback = { url: repo.defaultInstanceUrl ?? '', source: null };
 	if (!pr) return fallback;
@@ -82,14 +84,16 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const { t } = serverI18n(locals.locale, parseRepoPath(url.searchParams.get('repo') ?? '')?.provider ?? accountProvider(locals.user));
 	const ctx = await context(url, locals.user, t);
 	const { repo, roles, prNumber, pr, prError } = ctx;
-	const instance = await suggestedInstance(ctx, locals.user, t);
 	const [tests, previous] = await Promise.all([listTestScripts(db(), repo.id).then((all) => all.filter((t) => t.runInReviews)), previousOf(repo.id, prNumber)]);
+	const continueRun = url.searchParams.get('continue') === '1' && (previous?.unchecked ?? 0) > 0;
+	// The open criteria belong to the instance of the earlier review, which need not be the one suggested for the pull request.
+	const instance: SuggestedInstance = continueRun && previous ? { url: previous.request.instanceUrl, source: null } : await suggestedInstance(ctx, locals.user, t);
 	const checklist = pr ? parseChecklist(pr.body) : null;
 	return {
 		budgetBlocked: await budgetBlocks(repo, t),
 		previous,
 		/** Only the criteria the previous review left unchecked (link "?continue=1"). */
-		continueRun: url.searchParams.get('continue') === '1' && (previous?.unchecked ?? 0) > 0,
+		continueRun,
 		checklist,
 		reviewTests: tests.map((t) => t.name),
 		repo: repo.fullName,
