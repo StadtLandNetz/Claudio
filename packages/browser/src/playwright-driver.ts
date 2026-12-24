@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium, type Browser } from "playwright";
 import { CaptureBuffer } from "./capture.js";
 import { VIEWPORT_SIZES, ViewportEmulation } from "./viewport.js";
+import { TraceRecorder } from "./trace-recorder.js";
 import type { BrowserAttachment, BrowserDriver, DriverSession, DriverStartOptions } from "./driver.js";
 
 const require = createRequire(import.meta.url);
@@ -44,13 +45,8 @@ export class PlaywrightDriver implements BrowserDriver {
     capture.attach(context);
     const viewport = new ViewportEmulation(context, opts.device ?? "desktop");
 
-    let tracing = false;
-    try {
-      await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
-      tracing = true;
-    } catch {
-      // tracing is best effort over CDP
-    }
+    const trace = new TraceRecorder(context, opts.runDir);
+    await trace.start();
 
     const attachment: BrowserAttachment = {
       browser: attached,
@@ -62,6 +58,7 @@ export class PlaywrightDriver implements BrowserDriver {
         return pages[pages.length - 1];
       },
       viewport,
+      trace,
     };
 
     const mcpOutputDir = join(opts.runDir, "mcp-output");
@@ -107,6 +104,12 @@ export class PlaywrightDriver implements BrowserDriver {
         "mcp__playwright__browser_file_upload",
         "mcp__playwright__browser_start_recording",
         "mcp__playwright__browser_stop_recording",
+        // Show request bodies as they are, passwords included. get_network covers the need.
+        "mcp__playwright__browser_network_request",
+        "mcp__playwright__browser_network_requests",
+        // Would record the logins that Claudio's own trace leaves out.
+        "mcp__playwright__browser_start_tracing",
+        "mcp__playwright__browser_stop_tracing",
       ],
       promptPrefix,
       attachment,
@@ -114,9 +117,7 @@ export class PlaywrightDriver implements BrowserDriver {
         const snap = capture.snapshot();
         writeFileSync(join(opts.runDir, "console.json"), JSON.stringify(snap.console, null, 2));
         writeFileSync(join(opts.runDir, "network.json"), JSON.stringify(snap.network, null, 2));
-        if (tracing) {
-          await context.tracing.stop({ path: join(opts.runDir, "trace.zip") }).catch(() => undefined);
-        }
+        await trace.finish().catch(() => undefined);
         await attached.close().catch(() => undefined);
         await launched.close().catch(() => undefined);
       },

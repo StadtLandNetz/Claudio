@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { createInflateRaw, inflateRawSync } from "node:zlib";
 
@@ -9,7 +9,7 @@ import { createInflateRaw, inflateRawSync } from "node:zlib";
  * once and then any entry by random access, so a 100 MB trace never has to be
  * loaded whole.
  */
-export type ZipEntry = { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number };
+export type ZipEntry = { name: string; method: number; crc32: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number };
 export type ZipDirectory = { path: string; size: number; mtimeMs: number; entries: Map<string, ZipEntry> };
 
 const EOCD_SIG = 0x06054b50;
@@ -52,6 +52,7 @@ export async function readZipDirectory(path: string): Promise<ZipDirectory> {
       entries.set(name, {
         name,
         method: cd.readUInt16LE(pos + 10),
+        crc32: cd.readUInt32LE(pos + 16),
         compressedSize: cd.readUInt32LE(pos + 20),
         uncompressedSize: cd.readUInt32LE(pos + 24),
         localHeaderOffset: cd.readUInt32LE(pos + 42)
@@ -111,4 +112,79 @@ export async function streamZipEntry(dir: ZipDirectory, name: string): Promise<R
   const inflate = createInflateRaw();
   raw.on("error", (e) => inflate.destroy(e));
   return raw.pipe(inflate);
+}
+
+const COPY_CHUNK = 1024 * 1024;
+
+/**
+ * Writes the entries of several archives into one, copied as they are. `rename` gives an entry
+ * its name in the result; of several entries with the same name the first one stays.
+ */
+export async function mergeZips(paths: string[], out: string, rename: (name: string, part: number) => string): Promise<void> {
+  const target = await open(out, "w");
+  try {
+    const central: Buffer[] = [];
+    const written = new Set<string>();
+    let offset = 0;
+    for (const [part, path] of paths.entries()) {
+      const dir = await readZipDirectory(path);
+      const source = await open(path, "r");
+      try {
+        for (const entry of dir.entries.values()) {
+          const name = rename(entry.name, part);
+          if (written.has(name)) continue;
+          written.add(name);
+          const encoded = Buffer.from(name, "utf8");
+          const local = Buffer.alloc(30);
+          local.writeUInt32LE(LOCAL_SIG, 0);
+          writeEntryFields(local, 4, entry, encoded.length);
+          await target.write(Buffer.concat([local, encoded]));
+          const { start } = await dataRange(dir, entry);
+          await copyBytes(source, start, entry.compressedSize, target);
+
+          const record = Buffer.alloc(46);
+          record.writeUInt32LE(CENTRAL_SIG, 0);
+          record.writeUInt16LE(20, 4);
+          writeEntryFields(record, 6, entry, encoded.length);
+          record.writeUInt32LE(offset, 42);
+          central.push(record, encoded);
+          offset += local.length + encoded.length + entry.compressedSize;
+        }
+      } finally {
+        await source.close();
+      }
+    }
+    const directory = Buffer.concat(central);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(EOCD_SIG, 0);
+    end.writeUInt16LE(written.size, 8);
+    end.writeUInt16LE(written.size, 10);
+    end.writeUInt32LE(directory.length, 12);
+    end.writeUInt32LE(offset, 16);
+    await target.write(Buffer.concat([directory, end]));
+  } finally {
+    await target.close();
+  }
+}
+
+/** The fields local header and central record share: version, UTF-8 flag, method, date, checksum, sizes, name length. */
+function writeEntryFields(header: Buffer, at: number, entry: ZipEntry, nameLength: number): void {
+  header.writeUInt16LE(20, at);
+  header.writeUInt16LE(0x0800, at + 2);
+  header.writeUInt16LE(entry.method, at + 4);
+  header.writeUInt16LE(0x21, at + 8); // 1 January 1980: zero is no valid date
+  header.writeUInt32LE(entry.crc32, at + 10);
+  header.writeUInt32LE(entry.compressedSize, at + 14);
+  header.writeUInt32LE(entry.uncompressedSize, at + 18);
+  header.writeUInt16LE(nameLength, at + 22);
+}
+
+async function copyBytes(source: FileHandle, start: number, length: number, target: FileHandle): Promise<void> {
+  const chunk = Buffer.alloc(Math.min(length, COPY_CHUNK));
+  for (let done = 0; done < length; ) {
+    const { bytesRead } = await source.read(chunk, 0, Math.min(chunk.length, length - done), start + done);
+    if (!bytesRead) throw new Error("unexpected end of the archive");
+    await target.write(chunk, 0, bytesRead);
+    done += bytesRead;
+  }
 }

@@ -1,4 +1,5 @@
 import type { BrowserContext, Page, Request as PwRequest } from "playwright";
+import { maskSecrets } from "./secrets.js";
 
 export type ConsoleEntry = {
   seq: number;
@@ -38,6 +39,16 @@ export class CaptureBuffer {
   private seq = 0;
   private pending = new Map<PwRequest, NetworkEntry>();
   private attachedPages = new WeakSet<Page>();
+  private secrets = new Set<string>();
+
+  /** Keeps a password out of everything the agent can read about the browser. */
+  hideSecret(secret: string): void {
+    this.secrets.add(secret);
+  }
+
+  mask(text: string): string {
+    return maskSecrets(text, this.secrets);
+  }
 
   attach(context: BrowserContext): void {
     context.pages().forEach((p) => this.attachPage(p));
@@ -53,9 +64,9 @@ export class CaptureBuffer {
         seq: ++this.seq,
         ts: new Date().toISOString(),
         level: msg.type(),
-        text: msg.text(),
-        pageUrl: safeUrl(page),
-        location: loc.url ? `${loc.url}:${loc.lineNumber}` : undefined,
+        text: this.mask(msg.text()),
+        pageUrl: this.mask(safeUrl(page)),
+        location: loc.url ? `${this.mask(loc.url)}:${loc.lineNumber}` : undefined,
       });
     });
     page.on("pageerror", (err) => {
@@ -63,8 +74,8 @@ export class CaptureBuffer {
         seq: ++this.seq,
         ts: new Date().toISOString(),
         level: "pageerror",
-        text: err.message,
-        pageUrl: safeUrl(page),
+        text: this.mask(err.message),
+        pageUrl: this.mask(safeUrl(page)),
       });
     });
     page.on("request", (req) => {
@@ -72,13 +83,13 @@ export class CaptureBuffer {
         seq: ++this.seq,
         ts: new Date().toISOString(),
         method: req.method(),
-        url: req.url(),
+        url: this.mask(req.url()),
         resourceType: req.resourceType(),
-        pageUrl: safeUrl(page),
+        pageUrl: this.mask(safeUrl(page)),
       };
       if (API_TYPES.has(req.resourceType())) {
         const body = req.postData();
-        if (body) entry.requestBody = truncate(body, BODY_LIMIT);
+        if (body) entry.requestBody = truncate(this.mask(body), BODY_LIMIT);
       }
       this.pending.set(req, entry);
       this.network.push(entry);
@@ -92,7 +103,7 @@ export class CaptureBuffer {
       if (API_TYPES.has(entry.resourceType) || !res.ok()) {
         try {
           const ct = res.headers()["content-type"] ?? "";
-          if (/json|text/.test(ct)) entry.responseBody = truncate(await res.text(), BODY_LIMIT);
+          if (/json|text/.test(ct)) entry.responseBody = truncate(this.mask(await res.text()), BODY_LIMIT);
         } catch {
           // body may be unavailable (redirect, aborted); keep status only
         }

@@ -3,15 +3,18 @@
  * Runs only when CLAUDIO_INTEGRATION=1 (needs a Chromium: bundled or CLAUDIO_CHROMIUM_PATH).
  */
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PlaywrightDriver } from "../src/playwright-driver.js";
 import { RunStore } from "../src/run-store.js";
+import { encodings } from "../src/secrets.js";
+import { buildTraceIndex, readZipEntry } from "../src/trace/index.js";
 import { createClaudioTools, type ClaudioTool } from "../src/tools/definitions.js";
 import type { DriverSession } from "../src/driver.js";
 
+const PASSWORD = "Geheim-4711!";
 const enabled = process.env.CLAUDIO_INTEGRATION === "1";
 
 describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
@@ -32,7 +35,7 @@ describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
         req.on("data", (c) => (body += c));
         req.on("end", () => {
           const p = new URLSearchParams(body);
-          if (p.get("email") === "u@test" && p.get("password") === "p") {
+          if (p.get("email") === "u@test" && p.get("password") === PASSWORD) {
             res.statusCode = 302;
             res.setHeader("location", "/dashboard");
             res.end();
@@ -58,8 +61,8 @@ describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
     runDir = mkdtempSync(join(tmpdir(), "claudio-it-"));
     session = await new PlaywrightDriver().start({ runDir, instanceUrl, headed: false });
     process.env.IT_USER = "u@test";
-    process.env.IT_PASS = "p";
-    process.env.IT_BAD = "nope";
+    process.env.IT_PASS = PASSWORD;
+    process.env.IT_BAD = "Falsch-0815!";
     const store = new RunStore(runDir);
     tools = Object.fromEntries(
       createClaudioTools({
@@ -93,13 +96,24 @@ describe.skipIf(!enabled)("PlaywrightDriver (integration)", () => {
     const msg = await tools.login_as!.handler({ role: "wrong" });
     expect(msg).toMatch(/failed/);
     expect(msg).toMatch(/Falsche Zugangsdaten/);
-    expect(msg).not.toContain("nope");
+    expect(msg).not.toContain("Falsch-0815");
   }, 60_000);
 
   it("writes console, network and trace files on close", async () => {
     await session.close();
     expect(existsSync(join(runDir, "console.json"))).toBe(true);
     expect(existsSync(join(runDir, "network.json"))).toBe(true);
-    expect(existsSync(join(runDir, "trace.zip"))).toBe(true);
+    expect(readdirSync(runDir).filter((name) => name.startsWith("trace"))).toEqual(["trace.zip"]);
+  }, 60_000);
+
+  it("keeps the passwords out of the trace, which still shows what came after the logins", async () => {
+    const { dir, index } = (await buildTraceIndex(join(runDir, "trace.zip"), null))!;
+    expect([...dir.entries.keys()].filter((name) => name.endsWith(".trace")).length).toBeGreaterThan(1);
+    for (const name of dir.entries.keys()) {
+      const content = (await readZipEntry(dir, name))!.toString("latin1");
+      for (const secret of [PASSWORD, "Falsch-0815!"]) for (const form of encodings(secret)) expect(content, name).not.toContain(form);
+    }
+    expect(index.navigations.map((n) => new URL(n.url).pathname)).toContain("/dashboard");
+    expect(index.frames.length).toBeGreaterThan(0);
   }, 60_000);
 });

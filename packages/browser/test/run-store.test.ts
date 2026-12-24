@@ -53,3 +53,65 @@ describe("claudio tools without a browser attachment", () => {
     expect(store.findings()[0]!.evidenceIds).toEqual(["E1"]);
   });
 });
+
+describe("criteria fixed for the run", () => {
+  const setup = (criteria?: string[]) => {
+    const dir = tmp();
+    const store = new RunStore(dir);
+    const tools = createClaudioTools({ runDir: dir, store, attachment: null, instanceUrl: "https://app.test", roles: {}, criteria, driver: "chrome" });
+    const record = tools.find((t) => t.name === "record_ac_result")!;
+    return { store, record: (args: Record<string, unknown>) => record.handler({ status: "passed", notes: "", evidenceIds: [], ...args }) };
+  };
+  const criteria = ["Fahrt anlegen\nErwartet: Sie steht in der Liste", "Fahrt löschen", "Fahrt suchen"];
+
+  it("stores the text of the request under its number, whatever the agent writes", async () => {
+    const { store, record } = setup(criteria);
+    await record({ number: 3, criterion: "Suche geht" });
+    await record({ number: 1, criterion: "Anlegen", status: "failed" });
+    await record({ number: 1, criterion: "Anlegen einer Fahrt", status: "passed" });
+    expect(store.acResults().map((a) => [a.number, a.criterion, a.status])).toEqual([
+      [1, criteria[0], "passed"],
+      [3, criteria[2], "passed"],
+    ]);
+  });
+
+  it("finds the number by the text, and refuses what is not in the list", async () => {
+    const { store, record } = setup(criteria);
+    expect(await record({ criterion: "1. Fahrt anlegen Erwartet: Sie steht in der Liste" })).toMatch(/criterion 1/);
+    expect(await record({ criterion: "Etwas anderes" })).toMatch(/Not recorded.*1 to 3/);
+    expect(await record({ number: 4 })).toMatch(/Not recorded: there is no criterion 4/);
+    expect(store.acResults()).toHaveLength(1);
+  });
+
+  it("keeps the numbers of the earlier review for its criteria", async () => {
+    const store = new RunStore(mkdtempSync(join(tmpdir(), "claudio-store-")));
+    const followUp = { reviewId: 5, findings: [], criteria: [{ number: 1, criterion: "Alt" }, { number: 2, criterion: "Zwei" }] };
+    const record = createClaudioTools({ runDir: store.runDir, store, attachment: null, instanceUrl: "https://x.test", roles: {}, driver: "chrome", followUp }).find((t) => t.name === "record_ac_result")!;
+    const base = { status: "passed" as const, notes: "", evidenceIds: [] };
+    expect(await record.handler({ ...base, number: 1, criterion: "Neu" })).toContain('1 is the number of "Alt"');
+    await record.handler({ ...base, criterion: "Zwei" });
+    await record.handler({ ...base, number: 1, criterion: "Alt" });
+    await record.handler({ ...base, number: 3, criterion: "Neu" });
+    expect(store.acResults().map((a) => [a.number, a.criterion])).toEqual([[1, "Alt"], [2, "Zwei"], [3, "Neu"]]);
+  });
+
+  it("keeps the recording order without a list, numbered results first", async () => {
+    const { store, record } = setup();
+    await record({ criterion: "b" });
+    await record({ criterion: "a" });
+    await record({ number: 2, criterion: "zwei" });
+    await record({ number: 1, criterion: "eins" });
+    expect(store.acResults().map((a) => a.criterion)).toEqual(["eins", "zwei", "b", "a"]);
+  });
+});
+
+describe("login_as", () => {
+  it("offers only the roles handed to the run, with their descriptions", async () => {
+    const dir = tmp();
+    const role = { usernameEnv: "U", passwordEnv: "P", loginPath: "/login", hosts: [] };
+    const tools = createClaudioTools({ runDir: dir, store: new RunStore(dir), attachment: null, instanceUrl: "https://app.test", roles: { planner: { ...role, description: "plant Fahrten" } }, driver: "chrome" });
+    const login = tools.find((t) => t.name === "login_as")!;
+    expect(login.description).toContain("planner (plant Fahrten)");
+    expect(await login.handler({ role: "live" })).toMatch(/Unknown role/);
+  });
+});
