@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command, InvalidArgumentError } from "commander";
 import { runReview } from "@claudio/agent";
-import { BudgetTierSchema, DriverNameSchema, LanguageSchema, ProviderSchema, StrictnessSchema, VerbositySchema, blockingFindings, verdict } from "@claudio/core";
+import { BudgetTierSchema, DriverNameSchema, LanguageSchema, ProviderSchema, ReviewScopeSchema, StrictnessSchema, VerbositySchema, blockingFindings, uncheckedCriteria, verdict } from "@claudio/core";
 
 if (existsSync(".env")) {
   process.loadEnvFile(".env");
@@ -30,7 +30,7 @@ program
     return n;
   })
   .requiredOption("--url <instanceUrl>", "Base URL of the deployed PR branch")
-  .option("--role <name...>", "Role(s) to start with (must be configured in claudio.config.json)")
+  .option("--role <name...>", "Role(s) to use, from claudio.config.json (default: all that fit the instance)")
   .option("--driver <name>", "playwright (unattended) or chrome (live, Claude in Chrome)", enumParser("driver", DriverNameSchema.options), "playwright")
   .option("--budget <tier>", "quick | standard | thorough", enumParser("budget", BudgetTierSchema.options), "standard")
   .option("--verbosity <level>", "tldr | normal | detailed", enumParser("verbosity", VerbositySchema.options), "normal")
@@ -41,6 +41,10 @@ program
   .option("--no-clone", "Skip cloning the PR branch for code analysis")
   .option("--model <id>", "Override the orchestrator model")
   .option("--instructions <text>", "Extra instructions for this run")
+  .option("--scope <name>", "criteria (only the acceptance criteria) | regression (plus regressions) | full (plus regressions and UX)", enumParser("scope", ReviewScopeSchema.options), "full")
+  .option("--setup <text>", "What must be in place before the first criterion (default: from the checklist in the pull or merge request)")
+  .option("--unattended", "Never ask a person: decide and note the assumption", false)
+  .option("--later-state", "The instance runs a later state than the pull or merge request", false)
   .option("--mobile", "Also check the changed screens on a phone (desktop first)", false)
   .option("--mobile-only", "Review on a phone only", false)
   .option("--pr-context <path>", "Use a PullRequestContext JSON file instead of GitHub or GitLab (offline runs)")
@@ -70,6 +74,10 @@ program
         cloneRepo: opts.clone,
         modelOverride: opts.model,
         extraInstructions: opts.instructions,
+        scope: opts.scope,
+        setup: opts.setup,
+        unattended: opts.unattended,
+        laterState: opts.laterState,
         viewports: opts.mobileOnly ? ["mobile"] : opts.mobile ? ["desktop", "mobile"] : ["desktop"],
       },
       {
@@ -86,6 +94,8 @@ program
     console.log("");
     console.log(`Verdict: ${verdict(report)} (${report.status})`);
     console.log(`Acceptance criteria: ${report.acceptanceCriteria.filter((a) => a.status === "passed").length}/${report.acceptanceCriteria.length} passed`);
+    const { unchecked, total } = uncheckedCriteria(report);
+    if (unchecked) console.log(`Not checked: ${unchecked}/${total}`);
     console.log(`Findings: ${report.findings.length} (blocking: ${blocking.length})`);
     console.log(`Cost: ${report.cost.usd.toFixed(2)} USD, ${report.cost.turns} turns, ${report.cost.browserSteps} browser steps, ${Math.round(report.cost.durationMs / 1000)}s`);
     console.log(`Report: ${resolve(opts.runs)}/${report.runId}/report.md`);

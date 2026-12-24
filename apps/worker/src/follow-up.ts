@@ -37,7 +37,7 @@ export async function followUpContext(db: Db, review: Review, forge: Forge | nul
     headSha,
     changedFiles,
     summary: report.summary,
-    criteria: report.acceptanceCriteria.map((a) => ({ criterion: criterionText(a.criterion), status: a.status, notes: a.notes })),
+    criteria: report.acceptanceCriteria.map((a, k) => ({ number: a.number ?? k + 1, criterion: criterionText(a.criterion), status: a.status, notes: a.notes })),
     findings: open,
     dismissed: dismissed.map((f) => f.title),
   };
