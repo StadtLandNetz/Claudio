@@ -97,7 +97,8 @@ Rules: passed only if every part of the expectation is evidently satisfied in th
       if (m.type === "result") result = m;
     }
   } catch (e) {
-    return { verdict: null, costUsd: 0, error: `judge failed: ${(e as Error).message}` };
+    // At a limit the SDK throws after its result, which says more.
+    if (!result) return { verdict: null, costUsd: 0, error: `judge failed: ${(e as Error).message}` };
   }
   const costUsd = result?.total_cost_usd ?? 0;
   if (!result || result.subtype !== "success") return { verdict: null, costUsd, error: `judge ended with ${result?.subtype ?? "no result"}` };

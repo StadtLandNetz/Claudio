@@ -17,7 +17,7 @@ No checkout is available. Build modules and routes from what the running app rev
 # Instance
 
 Base URL: http://127.0.0.1:4310
-No roles are configured. Explore what is reachable without login and note in overview.md that authenticated areas were not analysed.
+No role is set up for this instance. Explore what is reachable without login and note in overview.md that authenticated areas were not analysed.
 
 # Knowledge base directory
 
@@ -100,11 +100,10 @@ exports[`prompt wording > review prompt with a re-review whose changed files are
 
 # Review task
 
-Run id: review-pr17-test
 Report language: German
 Verbosity: normal. Write a concise summary (one or two paragraphs) plus a short list of the most important observations.
 Strictness: normal. Report functional problems and clear UX/UI inconsistencies; use minor for cosmetic issues and suggestion for ideas.
-Budget: about 150 turns and 250 browser steps. Plan accordingly: cover acceptance criteria first, then regressions on the affected areas, then UX/UI.
+Budget: about 150 turns, 250 browser steps and 8 USD. Plan accordingly: cover acceptance criteria first, then regressions on the affected areas, then UX/UI.
 
 # Pull request #17: Fahrten: Neue Fahrt anlegen und Suche in der Fahrtenliste
 
@@ -169,8 +168,16 @@ Als Disponent möchte ich eine neue Fahrt anlegen, damit sie in der Fahrtenliste
 
 # Instance under test
 
+Run id: review-pr17-test
 Base URL: http://127.0.0.1:4310
-No roles are configured. If the app needs a login, record the affected criteria as blocked.
+
+# Accounts
+
+No role is set up for this instance. If the app needs a login, record the affected criteria as blocked.
+
+# Rules for this instance
+
+Do not delete data and do not change settings that affect other users (tenant settings, user roles, integrations). If a criterion cannot be checked without that, record it as not_testable and say which change it needs.
 
 # Repository checkout
 
@@ -198,10 +205,10 @@ Vorher.
 
 # Procedure (re-review)
 
-1. The criteria of review #3 are the criteria of this run; add criteria only if the PR or the ticket changed in a way that requires them. Use each criterion's text verbatim in record_ac_result.
+1. The criteria of review #3 are the criteria of this run; add criteria only if the PR or the ticket changed in a way that requires them. Use each criterion's number and text in record_ac_result; new ones get the next free numbers.
 2. Map the changed files to screens and flows (route index from the knowledge base, if available). These and the screens of the open findings are what you test.
 3. Log in with login_as. For every open finding of review #3: follow its steps, capture_evidence of the current state, then call recheck_finding with "fixed" or "still_open". Do not report it again with report_finding.
-4. Re-test every criterion that failed, was blocked or not testable, and every criterion whose screens are touched by the changes; record_ac_result for each. Criteria you do not re-test keep their earlier result automatically: say in the notes of the summary which ones you left as they were.
+4. Re-test every criterion that failed, was blocked or not testable, criteria without an earlier result, and every criterion whose screens are touched by the changes; record_ac_result for each, right after you checked it. Criteria you do not re-test keep their earlier result automatically: say in the notes of the summary which ones you left as they were.
 5. Look for regressions only around the changed files, and report new problems with report_finding as usual.
 6. Finish with a summary in German as your final message. Structure it as:
    - A verdict sentence.

@@ -1,5 +1,6 @@
 export * from "./runner.js";
 export * from "./prompts.js";
+export * from "./briefing.js";
 export * from "./hooks.js";
 export * from "./sdk-tools.js";
 export * from "./analysis-prompt.js";

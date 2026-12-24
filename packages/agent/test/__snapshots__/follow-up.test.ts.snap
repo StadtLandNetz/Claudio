@@ -1,0 +1,5 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`a run that ended early > gets a summary from the recorded results 1`] = `"Der Lauf endete, weil das Budget aufgebraucht war. Diese Zusammenfassung hat Claudio aus den gespeicherten Ergebnissen erstellt. 2 von 4 Kriterien geprüft: 1 erfüllt, 1 nicht erfüllt. Ungeprüft: 3, 5. Findings: 1."`;
+
+exports[`a run that ended early > gets a summary from the recorded results 2`] = `"The run ended because its budget was used up. Claudio built this summary from the recorded results. 2 of 4 criteria checked: 1 passed, 1 failed. Not checked: 3, 5. Findings: 1."`;
