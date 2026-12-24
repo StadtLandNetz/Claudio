@@ -4,7 +4,8 @@ import type { Repo, RepoRole } from "./schema.js";
 
 /** Env var names under which a role's decrypted credentials are handed to the Claudio tools. */
 export function roleEnvNames(roleName: string): { usernameEnv: string; passwordEnv: string } {
-  const key = roleName.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  // "a_b" and "a-b" are two roles: the underscore of the name becomes a lowercase u.
+  const key = roleName.toUpperCase().replace(/_/g, "u").replace(/[^A-Zu0-9]/g, "_");
   return { usernameEnv: `CLAUDIO_ROLE_${key}_USER`, passwordEnv: `CLAUDIO_ROLE_${key}_PASSWORD` };
 }
 
@@ -14,7 +15,7 @@ export function roleEnvNames(roleName: string): { usernameEnv: string; passwordE
  * Claudio tools (login_as), never to the agent process.
  */
 export function toRepoConfig(
-  repo: Pick<Repo, "fullName" | "notes" | "extraAllowedHosts"> & Partial<Pick<Repo, "lessons">>,
+  repo: Pick<Repo, "fullName" | "notes" | "extraAllowedHosts"> & Partial<Pick<Repo, "lessons" | "testInstanceHosts">>,
   roles: RepoRole[],
   decryptFn: (value: string) => string = decrypt,
   learnings: string[] = [],
@@ -31,12 +32,14 @@ export function toRepoConfig(
       loginPath: role.loginPath,
       successUrlContains: role.successUrlContains ?? undefined,
       recipe: role.recipe ?? undefined,
+      hosts: role.hosts ?? [],
     };
   }
   const config = RepoConfigSchema.parse({
     repo: repo.fullName,
     notes: repo.notes ?? undefined,
     extraAllowedHosts: repo.extraAllowedHosts ?? [],
+    testInstanceHosts: repo.testInstanceHosts ?? [],
     lessons: (repo.lessons ?? []).map((l) => l.text),
     learnings,
     roles: configRoles,

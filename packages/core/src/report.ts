@@ -1,5 +1,5 @@
 import { changeRef, changeTerms, type Provider } from "./forge.js";
-import type { Finding, Language, ReviewReport, Severity, Strictness, Verbosity } from "./schemas.js";
+import type { Finding, Language, ReviewReport, RunStatus, Severity, Strictness, Verbosity } from "./schemas.js";
 
 export const SEVERITY_RANK: Record<Severity, number> = {
   blocker: 4,
@@ -42,13 +42,21 @@ export function sortBySeverity<F extends FindingLike>(findings: F[]): F[] {
   return [...findings].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 }
 
+/** Criteria without a result: blocked, or not testable. Nobody knows whether they are met. */
+export function uncheckedCriteria(report: { acceptanceCriteria: readonly { status: string }[] }): { unchecked: number; total: number } {
+  const unchecked = report.acceptanceCriteria.filter((ac) => ac.status === "blocked" || ac.status === "not_testable").length;
+
+  return { unchecked, total: report.acceptanceCriteria.length };
+}
+
+/** `inconclusive`: the run did not finish, or it left criteria unchecked. */
 export type Verdict = "approve" | "request_changes" | "inconclusive";
 
 export function verdict(report: ReportLike, strictness: Strictness = report.request.strictness, dismissedIds: readonly string[] = []): Verdict {
   if (report.status !== "completed") return "inconclusive";
   const failedAc = report.acceptanceCriteria.some((ac) => ac.status === "failed");
   if (failedAc || blockingFindings(report, strictness, dismissedIds).length > 0) return "request_changes";
-  return "approve";
+  return uncheckedCriteria(report).unchecked > 0 ? "inconclusive" : "approve";
 }
 
 const L = {
@@ -56,6 +64,8 @@ const L = {
     verdict: { approve: "Keine blockierenden Findings", request_changes: "Änderungen nötig", inconclusive: "Review unvollständig" },
     summary: "Zusammenfassung",
     ac: "Acceptance Criteria",
+    unchecked: "{n} ungeprüft",
+    uncheckedOf: "{n} von {total} ungeprüft",
     findings: "Findings",
     blocking: "Blockierend",
     nonBlocking: "Nicht blockierend",
@@ -97,6 +107,8 @@ const L = {
     verdict: { approve: "No blocking findings", request_changes: "Changes requested", inconclusive: "Review incomplete" },
     summary: "Summary",
     ac: "Acceptance criteria",
+    unchecked: "{n} not checked",
+    uncheckedOf: "{n} of {total} not checked",
     findings: "Findings",
     blocking: "Blocking",
     nonBlocking: "Non-blocking",
@@ -151,6 +163,14 @@ export function followUpLine(report: ReviewReport): string | null {
   return `${fill(t.followUp, { id: f.reviewId })}: ${fill(t.followUpLine, { fixed, open, unchecked: unchecked ? fill(t.followUpUnchecked, { n: unchecked }) : "" })}`;
 }
 
+/** The verdict in words. An inconclusive one says how many criteria are open. */
+function withUnchecked(language: Language, word: string, v: Verdict, { unchecked, total }: { unchecked: number; total: number }): string {
+  return v === "inconclusive" && unchecked > 0 ? `${word}: ${fill(L[language].uncheckedOf, { n: unchecked, total })}` : word;
+}
+
+/** Text in a Markdown table cell: a pipe would start the next column, a line break end the table. */
+const cell = (text: string) => text.trim().replace(/\|/g, "\\|").replace(/\s*\n\s*/g, "<br>");
+
 function labels(report: ReviewReport): Labels {
   return L[report.request.language];
 }
@@ -164,7 +184,7 @@ export function renderCommitStatus(
   state:
     | { kind: "pending" }
     | { kind: "testsRunning"; pendingTests: number }
-    | { kind: "done"; verdict: Verdict; acPassed: number; acTotal: number; blocking: number; tests?: { passed: number; total: number } }
+    | { kind: "done"; verdict: Verdict; acPassed: number; acTotal: number; unchecked?: number; blocking: number; tests?: { passed: number; total: number } }
     | { kind: "failed"; verdict: Verdict; reason: string },
   provider?: Provider | null,
 ): string {
@@ -179,6 +199,7 @@ export function renderCommitStatus(
     case "done": {
       const parts = [`${state.acPassed}/${state.acTotal} ${t.criteria}`, `${state.blocking} ${t.blocking}`];
       if (state.tests) parts.push(`${t.tests} ${state.tests.passed}/${state.tests.total}`);
+      if (state.verdict === "inconclusive" && state.unchecked) parts.unshift(fill(L[language].uncheckedOf, { n: state.unchecked, total: state.acTotal }));
       return `${t.verdict[state.verdict]}: ${parts.join(", ")}`;
     }
     case "failed":
@@ -219,16 +240,22 @@ export type RenderOptions = {
   notes?: readonly FindingNote[];
 };
 
-/** A failed regression test turns an approval into "changes requested". */
-export function withTests(v: Verdict, tests: readonly ReviewTestResult[] = []): Verdict {
-  return v === "approve" && tests.some((t) => t.outcome === "failed") ? "request_changes" : v;
+/**
+ * A failed regression test turns an approval into "changes requested", and so it does a finished
+ * review with unchecked criteria. A run that did not finish stays inconclusive.
+ */
+export function withTests(v: Verdict, tests: readonly ReviewTestResult[] = [], status?: RunStatus): Verdict {
+  const open = v === "approve" || (v === "inconclusive" && status === "completed");
+
+  return open && tests.some((t) => t.outcome === "failed") ? "request_changes" : v;
 }
 
 export function renderMarkdown(report: ReviewReport, verbosity: Verbosity = report.request.verbosity, opts: RenderOptions = {}): string {
   const t = labels(report);
   const strictness = opts.strictness ?? report.request.strictness;
   const dismissed = opts.dismissedIds ?? [];
-  const v = verdict(report, strictness, dismissed);
+  const v = withTests(verdict(report, strictness, dismissed), opts.tests, report.status);
+  const checked = uncheckedCriteria(report);
   const blocking = blockingFindings(report, strictness, dismissed);
   const nonBlocking = sortBySeverity(report.findings.filter((f) => !dismissed.includes(f.id) && !isBlocking(f, strictness)));
   const evidenceById = new Map(report.evidence.map((e) => [e.id, e]));
@@ -236,7 +263,7 @@ export function renderMarkdown(report: ReviewReport, verbosity: Verbosity = repo
   const out: string[] = [];
   out.push(`# Claudio Review: ${changeTerms(report.request.provider).short} ${changeRef(report.request.provider, report.pr.number)} ${report.pr.title}`);
   out.push("");
-  out.push(`**${t.verdict[v]}** (${t.status}: ${report.status}, strictness: ${strictness})`);
+  out.push(`**${withUnchecked(report.request.language, t.verdict[v], v, checked)}** (${t.status}: ${report.status}, strictness: ${strictness})`);
   out.push("");
   out.push(`## ${t.summary}`);
   out.push("");
@@ -258,11 +285,14 @@ export function renderMarkdown(report: ReviewReport, verbosity: Verbosity = repo
   if (report.acceptanceCriteria.length > 0) {
     out.push(`## ${t.ac}`);
     out.push("");
+    if (v === "request_changes" && checked.unchecked > 0) {
+      out.push(fill(t.uncheckedOf, { n: checked.unchecked, total: checked.total }), "");
+    }
     out.push("| # | Criterion | Status | Notes |");
     out.push("|---|---|---|---|");
     report.acceptanceCriteria.forEach((ac, i) => {
-      const notes = verbosity === "tldr" ? "" : ac.notes.replace(/\n/g, " ");
-      out.push(`| ${i + 1} | ${ac.criterion} | ${t.acStatus[ac.status]} | ${notes} |`);
+      const notes = verbosity === "tldr" ? "" : cell(ac.notes);
+      out.push(`| ${ac.number ?? i + 1} | ${cell(ac.criterion)} | ${t.acStatus[ac.status]} | ${notes} |`);
     });
     out.push("");
   }
@@ -354,11 +384,12 @@ export function renderPrComment(report: ReviewReport, reportUrl?: string, opts: 
   const strictness = opts.strictness ?? report.request.strictness;
   const dismissed = opts.dismissedIds ?? [];
   const tests = opts.tests ?? [];
-  const v = withTests(verdict(report, strictness, dismissed), tests);
+  const v = withTests(verdict(report, strictness, dismissed), tests, report.status);
+  const checked = uncheckedCriteria(report);
   const blocking = blockingFindings(report, strictness, dismissed);
   const acPassed = report.acceptanceCriteria.filter((a) => a.status === "passed").length;
   const lines: string[] = [];
-  lines.push(`**Claudio Review: ${t.verdict[v]}**`);
+  lines.push(`**Claudio Review: ${withUnchecked(report.request.language, t.verdict[v], v, checked)}**`);
   lines.push("");
   const fu = followUpLine(report);
   if (fu) {
@@ -368,7 +399,7 @@ export function renderPrComment(report: ReviewReport, reportUrl?: string, opts: 
     if (fixed.length > 5) lines.push(`- … +${fixed.length - 5}`);
     lines.push("");
   }
-  lines.push(`${t.ac}: ${acPassed}/${report.acceptanceCriteria.length} ${t.acStatus.passed}. ${t.findings}: ${report.findings.length - dismissed.length} (${t.blocking.toLowerCase()}: ${blocking.length}).`);
+  lines.push(`${t.ac}: ${acPassed}/${report.acceptanceCriteria.length} ${t.acStatus.passed}${v === "request_changes" && checked.unchecked ? `, ${fill(t.unchecked, { n: checked.unchecked })}` : ""}. ${t.findings}: ${report.findings.length - dismissed.length} (${t.blocking.toLowerCase()}: ${blocking.length}).`);
   if (tests.length > 0) {
     const passed = tests.filter((x) => x.outcome === "passed").length;
     const failed = tests.filter((x) => x.outcome === "failed");

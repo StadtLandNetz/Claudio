@@ -26,8 +26,8 @@ describe("instance URL template", () => {
 
 describe("decideTrigger", () => {
   it("reviews on the /claudio review comment, with an optional budget", () => {
-    const d = decideTrigger("issue_comment", { action: "created", issue: { number: 17, title: "T", pull_request: {} }, comment: { id: 9, body: "Bitte prüfen\n/claudio review thorough", user: { type: "User" } } }, all, "main");
-    expect(d).toMatchObject({ kind: "review", prNumber: 17, trigger: "comment", budget: "thorough", commentId: 9 });
+    const d = decideTrigger("issue_comment", { action: "created", issue: { number: 17, title: "T", pull_request: {} }, comment: { id: 9, body: "Bitte prüfen\n/claudio review thorough", user: { type: "User", id: 3, login: "anna" } } }, all, "main");
+    expect(d).toMatchObject({ kind: "review", prNumber: 17, trigger: "comment", budget: "thorough", commentId: 9, author: { id: 3, login: "anna" } });
   });
   it("ignores comments on issues, by bots, or without the command", () => {
     expect(decideTrigger("issue_comment", { action: "created", issue: { number: 1 }, comment: { body: "/claudio review" } }, all, "main").kind).toBe("ignore");

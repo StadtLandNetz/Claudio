@@ -78,6 +78,7 @@ export function decideGitlabTrigger(
       trigger: "comment",
       budget: command.budget,
       commentId: note.id,
+      author: { id: Number(payload.user?.id), login: String(payload.user?.username ?? "") },
     };
   }
 

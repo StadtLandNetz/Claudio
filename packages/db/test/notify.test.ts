@@ -43,6 +43,13 @@ describe("renderSlack", () => {
     expect(text).toContain("Speichern verliert Änderungen");
     expect(text).toContain("Nachprüfung von Review #5");
   });
+  it("says how many criteria are unchecked when the review is incomplete", () => {
+    const incomplete = { verdict: "inconclusive" as const, acPassed: 9, acUnchecked: 3, blocking: [], followUp: null };
+    expect(renderSlack("o/r", review(incomplete), opts).text).toBe("Review unvollständig: 3 von 12 ungeprüft: #1448 Trip trackings <can> be edited");
+    expect(renderSlack("o/r", review(incomplete), { ...opts, language: "en" }).text).toMatch(/^Review incomplete: 3 of 12 not checked: /);
+    expect(renderSlack("o/r", review({ ...incomplete, acUnchecked: 0 }), opts).text).toMatch(/^Review unvollständig: #1448/);
+    expect(renderSlack("o/r", review({ acUnchecked: 3 }), opts).text).not.toContain("ungeprüft");
+  });
   it("mentions only results that need someone", () => {
     const m = renderSlack("o/r", review({ verdict: "approve", blocking: [] }), opts);
     expect(JSON.stringify(m.blocks)).not.toContain("<!here>");

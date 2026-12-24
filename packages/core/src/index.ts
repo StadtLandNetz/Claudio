@@ -8,3 +8,6 @@ export * from "./testing.js";
 export * from "./trace.js";
 export * from "./forge.js";
 export * from "./impact.js";
+export * from "./checklist.js";
+export * from "./roles.js";
+export * from "./text.js";
