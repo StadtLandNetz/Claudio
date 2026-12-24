@@ -50,7 +50,8 @@ claudio/
 ### Domänenmodell (MySQL)
 
 - **Repo**: Provider (`github`/`gitlab`), Pfad (`owner/name` bzw. `gruppe/…/projekt`), bei GitLab die Projekt-ID, Default-Branch, Status der Analyse.
-- **RepoSecret**: Name, verschlüsselter Wert (AES-GCM, Key aus Env), Rolle (z.B. `admin`, `dispatcher`). Werte verlassen den Worker nie Richtung Modell.
+- **RepoSecret**: Name, verschlüsselter Wert (AES-GCM, Key aus Env), Rolle (z.B. `admin`, `dispatcher`). Werte verlassen den Worker nie Richtung Modell. `repo_roles.hosts` bindet eine Rolle an Instanzen (`*` als Platzhalter, leer = überall); `rolesForInstance` (`packages/core/src/roles.ts`) entscheidet für jeden Lauf, welche Rollen und Zugangsdaten er bekommt.
+- **Reine Testinstanzen** (`repos.test_instance_hosts`): Nur dort darf der Agent Einstellungen ändern und eigene Testdaten löschen. Die Erlaubnis kommt nur aus den Repo-Einstellungen, nie aus einem PR-Text.
 - **KnowledgeBase** (pro Repo, versioniert nach Commit): Code-Notizen, Modulkarte, Index Route/Screen zu Dateien, App-Map (Screens, Flows, Rollen, Soll-Verhalten), Agent-Notizen aus früheren Runs.
 - **Review**: PR-Nummer, Branch, Instanz-URL, Verbosity, Strictness, Budget-Stufe, Status, Kosten, TL;DR.
 - **TestScript**: Name, NL-Beschreibung, strukturierte Erwartung, Determinismus-Grad, kompilierte Schritte (Cache), Rollen.
@@ -75,7 +76,9 @@ Findings werden immer vollständig gespeichert. **Strictness** ist ein Severity-
 | `judge` | Opus 5.5, Structured Output | Vergleicht Script-Ergebnis gegen Erwartung, unabhängig vom Tester-Kontext. |
 | `reporter` | Sonnet 5.5, read-only | Erzeugt Report und TL;DR aus den strukturierten Findings. |
 
-Budget-Stufen (Option pro Run) setzen Modell-Tier der Worker, `effort`, `maxTurns`, maximale Browser-Schritte und ein Kosten-Limit. Der Worker summiert `usage` aus den SDK-Messages und bricht bei Überschreitung sauber ab (Teilreport bleibt erhalten).
+Budget-Stufen (Option pro Run) setzen Modell-Tier der Worker, `effort`, `maxTurns`, maximale Browser-Schritte und ein Kosten-Limit. Bei Überschreitung bricht der Lauf ab (Teilreport bleibt erhalten). Damit vorher Ergebnisse gespeichert sind, nennt ein Hook (`createBudgetHook`) dem Agenten den Verbrauch bei 50 und 75 %; ab 90 % des Geldes oder der Züge sind Browser und Subagenten gesperrt, und er hält nur noch Ergebnisse fest. Die laufenden Kosten kommen aus einer experimentellen SDK-Abfrage; fällt sie aus, zählen Züge und Browser-Schritte.
+
+**Briefing** (`packages/agent/src/briefing.ts`): Instanz, Rollen, Regeln der Instanz, Voraussetzungen, Hinweise und nummerierte Kriterien stehen im Hauptprompt, und `createBriefingHook` stellt denselben Text jedem Subagenten-Auftrag voran. Der Orchestrator muss nichts weiterreichen. Subagenten laufen immer im Vordergrund, und solange einer mit Browser läuft, lehnt der Hook einen zweiten ab, weil sie sich einen Browser teilen.
 
 ### Browser-Schicht (`packages/browser`)
 
@@ -104,7 +107,7 @@ Budget-Stufen (Option pro Run) setzen Modell-Tier der Worker, `effort`, `maxTurn
 ### Pipelines
 
 1. **Repo-Analyse** (manuell gestartet, später bei Merge auf main): Zielrepo klonen (flach) → `code-scanner` → `explorer` baut Todo → mehrere `tester` arbeiten ab → Orchestrator schreibt App-Map und Notizen. Ergebnis landet in `.claudio/` (Markdown, diffbar) und als Spiegel in der DB. Für die Kernflows ohne Test schlägt der Orchestrator Regressionstests vor (`propose_test`, Tabelle `test_proposals`); eine Person übernimmt sie im Tests-Tab (vorbelegter Dialog „Neuer Test“) oder verwirft sie.
-2. **PR-Review** (Trigger aus UI mit PR-Nummer + Instanz-URL + Optionen): PR-Diff und verknüpfte Issues laden → Checkout → Impact aus dem Import-Graph (`packages/agent/src/impact.ts`: geänderte Datei → Importeure → SvelteKit-Route, dazu Änderungen an der ganzen App wie Hooks, Config, Abhängigkeiten, Migrationen) → der Worker wählt damit die Regressionstests (Pfade, die ein Test bei seinen Läufen geöffnet oder aufgerufen hat, `test_scripts.touched_paths`; ohne berechenbaren Impact alle) → AC extrahieren → Orchestrator ordnet die berechneten Kandidaten nach Risiko (`impact-analyst` nur als Fallback) → parallel `ac-verifier`, `regression-tester`, `ux-reviewer` → `reporter` → Findings + Evidence speichern → TL;DR-Kommentar in den PR.
+2. **PR-Review** (Trigger aus UI mit PR-Nummer + Instanz-URL + Optionen): PR-Diff und verknüpfte Issues laden → Checkout → Impact aus dem Import-Graph (`packages/agent/src/impact.ts`: geänderte Datei → Importeure → SvelteKit-Route, dazu Änderungen an der ganzen App wie Hooks, Config, Abhängigkeiten, Migrationen) → der Worker wählt damit die Regressionstests (Pfade, die ein Test bei seinen Läufen geöffnet oder aufgerufen hat, `test_scripts.touched_paths`; ohne berechenbaren Impact alle) → Kriterien aus der Anfrage oder der Checkliste im PR (`parseChecklist`), sonst extrahiert sie der Agent → Orchestrator ordnet die berechneten Kandidaten nach Risiko (`impact-analyst` nur als Fallback) → nacheinander `ac-verifier`, `regression-tester`, `ux-reviewer` (je nach Umfang der Prüfung) → `reporter` → Findings + Evidence speichern → TL;DR-Kommentar in den PR. Feste Kriterien behalten ihre Nummer: `record_ac_result` speichert unter der Nummer den Text der Anfrage, und was der Lauf nicht erreicht hat, steht als „nicht testbar“ im Report. Ein Review mit ungeprüften Kriterien ist „unvollständig“ (`inconclusive`), keine Empfehlung zur Abnahme; ein Folgelauf kann nur diese Kriterien prüfen (`followUpMode: "untested"`).
 3. **Test-Scripts**: NL-Script + Erwartung anlegen. Erster Run: Tester führt aus, dokumentiert Ablauf, speichert kompilierte Schritte und schlägt Determinismus-Grad vor. Folgeruns: deterministische Schritte laufen ohne Modell (Playwright-Replay), Modell greift nur ein, wenn ein Schritt bricht (self-healing, wird als Finding dokumentiert). `judge` bewertet das Ergebnis gegen die Erwartung mit Structured Output (`passed`, `deviations[]`, `confidence`).
 
 ### GitHub- und GitLab-Anbindung
@@ -157,7 +160,7 @@ SvelteKit-UI für alles oben, Live-Status, Bestätigen/Verwerfen von Findings mi
 - Parallelität von `query()` im selben Prozess ist nicht dokumentiert. Fallback: Kindprozess pro Run.
 - Chrome-Extension ist für CLI und VS Code dokumentiert, nicht für das SDK. Der Live-Modus ist daher an einen Entwickler-Rechner mit Abo-Login gebunden und läuft nicht parallel. Für Zusehen ohne diese Einschränkung gibt es die Live-Vorschau des Playwright-Treibers.
 - Zwei Treiber bedeuten zwei Tool-Vokabulare. Prompts bleiben treiberneutral; treiberspezifische Hinweise kommen aus einem kleinen Präfix, das der Runner je nach Treiber einfügt.
-- Login-Flows mit 2FA oder CAPTCHA lassen sich nicht automatisieren. Secrets-Modell sieht pro Rolle optional einen vorab erzeugten Storage-State vor.
+- Login-Flows mit 2FA oder CAPTCHA lassen sich nicht automatisieren; ein Feld für einen Einmalcode meldet `login_as` als Fehler. Cookie-Banner schließt der Login selbst, immer über den ablehnenden Button. Secrets-Modell sieht pro Rolle optional einen vorab erzeugten Storage-State vor.
 - Datenschutz: Snapshots und Screenshots gehen an Anthropic. Nur Instanzen mit synthetischen Daten reviewen. Wird in der UI pro Repo als Bestätigung abgefragt.
 - Testdaten-Adaptivität kostet Tokens: der Agent muss erst herausfinden, was existiert. Die App-Map aus der Analyse reduziert das ab dem zweiten Run.
 - SvelteKit-Hydration und Client-Navigation: Snapshots müssen nach `networkidle` erfolgen. Playwright MCP wartet selbst, eigene Tools müssen es auch tun.

@@ -6,6 +6,8 @@ Aufwand grob: S (Tage), M (ein bis zwei Wochen), L (mehr).
 
 - [x] **Delta-Re-Review mit Fix-Verifikation** (M). Beim erneuten Review eines PRs bekommt der Agent die Findings des letzten Reviews samt Bewertung und den Diff seit dem zuletzt geprüften Commit. Ergebnis: „F2 behoben, F5 weiterhin offen, neu: …“, auch im PR-Kommentar. Eigenes, günstigeres Budget-Profil „Nachprüfung“ (Sonnet, kleines Turn-Limit).
 - [x] **Kriterien-Vorschau vor dem Lauf** (S). Ein Vorschritt ohne Browser schlägt die Akzeptanzkriterien aus Issue und PR vor; die Person korrigiert oder ergänzt sie, dann startet der Lauf. Dazu Zusatzanweisungen pro Review (gibt es bisher nur für Analysen).
+- [x] **Reviews ohne Aufsicht** (M). Checkliste aus dem PR, Rollen je Instanz, reine Testinstanzen, Umfang der Prüfung, Läufe ohne Rückfragen, Verbrauchsanzeige für den Agenten und ein Folgelauf nur für ungeprüfte Kriterien.
+- [ ] **Laufende Kosten über eine stabile SDK-Schnittstelle** (S). `costPoller` nutzt eine experimentelle Abfrage; ersetzen, sobald das SDK eine feste anbietet.
 - [ ] **Staging als Baseline für Regressionen** (M). Die `defaultInstanceUrl` als Vergleich: weicht ein Flow auf der PR-Instanz von Staging ab, ist es eine Regression, sonst ein Altfehler.
 - [x] **Benachrichtigungen** (S). Slack pro Repo erledigt (Takeover, Review-Kurzergebnis, Tests, Analysen, Automatisierungen). Offen: Teams/E-Mail.
 

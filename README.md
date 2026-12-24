@@ -50,7 +50,7 @@ GitHub or GitLab (pull/merge requests, issues, deployments, webhooks)
 
 - **The web UI** handles sign-in with GitHub or GitLab and the repository settings. You start reviews, analyses and tests there, watch them live and rate the findings.
 - **The worker** picks up queued jobs and runs the agents. Each agent gets one browser and a small set of Claudio tools: logging in as a role, taking screenshots, recording findings.
-- **Credentials never reach the model.** Role passwords, GitHub and GitLab tokens and API keys are encrypted in the database. Role passwords go only to the login tool, which fills in the form itself.
+- **Credentials never reach the model.** Role passwords, GitHub and GitLab tokens and API keys are encrypted in the database. Role passwords go only to the login tool, which fills in the form itself and empties it when a login fails. They are masked in what the browser tools return and in the logs, and the Playwright trace leaves out the login.
 - **Permissions follow GitHub and GitLab.** You see a repository in Claudio only if you can read it there. Starting runs needs write access (GitLab: Developer), and changing settings needs admin access (GitLab: Maintainer). A person can connect a GitHub and a GitLab account to the same Claudio account and then sees the repositories of both.
 
 The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (written in German).
@@ -109,7 +109,8 @@ All settings are explained in [.env.example](.env.example). Keep `CLAUDIO_SECRET
 Under **Repositories**, pick one of your repositories on GitHub or GitLab. Then open its **Settings** tab:
 
 - **Anthropic API key.** Every model call for this repository runs on this key, and runs do not start without one. Claudio checks the key when you save it and only ever shows its last characters.
-- **Roles.** These are the users Claudio may log in as, for example "admin" or "dispatcher", each with a username, a password and the login page. If your login form is unusual, add a login recipe.
+- **Roles.** These are the users Claudio may log in as, for example "admin" or "dispatcher", each with a username, a password and the login page. If your login form is unusual, add a login recipe. Describe what each role may and may not do: Claudio picks the role for a step by this text and switches between roles during a run. **Valid for instances** binds a role to hosts, for example `*.preview.example.com`. As soon as one role is bound to an instance, roles without hosts are no longer offered there unless you select them, so a live account never ends up in a preview by accident.
+- **Test-only instances.** Hosts that exist only for tests. There Claudio may change settings and roles and delete the test data it created when a criterion asks for it. Everywhere else it leaves them alone.
 - **Notes for the agent.** Anything a new tester would need to know, such as "dates use DD.MM.YYYY".
 - **Test data confirmation.** Confirm that your instances contain test data only. Reviews start only after you do.
 
@@ -123,13 +124,15 @@ In the **Knowledge** tab, start an analysis against a running instance of your m
 
 Pick an open PR and press **Start review**. Enter the address of the PR's running instance; if your PR previews are GitHub Deployments or GitLab environments (review apps), Claudio fills it in for you. Then choose the roles, a budget, how detailed the report should be and how strict the verdict should be.
 
+If the PR description contains a test checklist (a list whose steps each have a line starting with `Expected:` or `Erwartet:`), Claudio tests exactly this list and takes the text around it as prerequisites. Otherwise it derives the criteria from the PR and its issues. The **scope** limits a run to the acceptance criteria, or adds regressions and a UX review. For runs nobody watches, turn on **Run without asking questions**: Claudio then decides itself and notes its assumptions.
+
 | Budget | Good for | Cost cap |
 |---|---|---|
 | quick | small changes, one agent does everything | ~2 USD |
 | standard | most PRs; separate agents check criteria, regressions and UX | ~8 USD |
 | thorough | large or risky changes | ~25 USD |
 
-While the review runs, you can watch the agent's browser live and cancel at any time. Afterwards, go through the findings and **confirm** or **dismiss** each one. The verdict updates as you rate them. You can post the summary to the PR or download the report as Markdown.
+While the review runs, you can watch the agent's browser live and cancel at any time. Afterwards, go through the findings and **confirm** or **dismiss** each one. The verdict updates as you rate them. A review with criteria that could not be checked is **incomplete**, not approved; you can have only the unchecked criteria checked in a follow-up run. You can post the summary to the PR or download the report as Markdown.
 
 <img src="docs/images/finding.png" alt="A blocking finding with steps to reproduce, expected and observed behaviour, screenshots and the confirm and dismiss buttons" width="640">
 
@@ -145,7 +148,7 @@ Each test can be marked as deterministic, semi-deterministic or explorative. Det
 
 In the repository settings, Claudio can create a webhook on GitHub or GitLab for you. This needs admin rights on the repository (GitLab: Maintainer) and a public address in `PUBLIC_BASE_URL`. You can then turn on any of these triggers:
 
-- a PR comment `/claudio review` (optionally `quick`, `standard` or `thorough`)
+- a PR comment `/claudio review` (optionally `quick`, `standard` or `thorough`) by someone with write access to the repository; comments of others are ignored
 - the label `claudio-review`
 - every opened or updated pull request
 - every successful deployment of a PR to your preview environment: set the environment name, for example `Preview`, and Claudio waits for the deployment and uses its URL
@@ -169,7 +172,7 @@ Everything above works the same with GitLab. The differences:
 
 ## Command line
 
-You can also run a single review without the web UI. Copy `claudio.config.example.json` to `claudio.config.json` and describe your roles there. Credentials are referenced by environment variable name, so they stay out of the file. Set `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` (for GitLab: `GITLAB_TOKEN`, and `GITLAB_URL` for a self-managed instance) in `.env`. Then run:
+You can also run a single review without the web UI. Copy `claudio.config.example.json` to `claudio.config.json` and describe your roles there. Credentials are referenced by environment variable name, so they stay out of the file. `hosts` binds a role to instances, `testInstanceHosts` names the instances that exist only for tests; leave both out if you do not need them. Set `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` (for GitLab: `GITLAB_TOKEN`, and `GITLAB_URL` for a self-managed instance) in `.env`. Then run:
 
 ```sh
 pnpm claudio review \
@@ -183,6 +186,11 @@ pnpm claudio review \
 | Option | Values | Default |
 |---|---|---|
 | `--provider` | `github`, `gitlab` (then `--repo group/…/project` and `--pr` is the merge request's number) | `github` |
+| `--role` | one or more roles from the config file | all that fit the instance |
+| `--scope` | `criteria` (only the acceptance criteria), `regression` (plus regressions), `full` (plus regressions and UX) | `full` |
+| `--setup` | what must be in place before the first criterion | from the checklist in the PR |
+| `--unattended` | never ask a person: decide and note the assumption | off |
+| `--later-state` | the instance runs a later state than the PR | off |
 | `--budget` | `quick`, `standard`, `thorough` | `standard` |
 | `--verbosity` | `tldr`, `normal`, `detailed` | `normal` |
 | `--strictness` | `lenient`, `normal`, `strict` | `normal` |
