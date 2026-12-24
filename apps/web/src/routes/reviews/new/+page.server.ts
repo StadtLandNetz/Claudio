@@ -1,7 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
-import { ReviewRequestSchema, parseRepoPath, repoHref, repoPath } from '@claudio/core';
-import { criterionText, verdict } from '@claudio/core';
-import { createReview, dismissedFindingIds, listRoles, listTestScripts, previousReviewOf } from '@claudio/db';
+import { ReviewRequestSchema, criterionText, parseChecklist, parseRepoPath, repoHref, repoPath, roleFitsInstance, uncheckedCriteria, verdict, withTests } from '@claudio/core';
+import { createReview, dismissedFindingIds, listRoles, listTestScripts, previousReviewOf, testResultsByReview } from '@claudio/db';
 import { requireRepo } from '#lib/server/access.js';
 import { DEFAULT_AUTOMATION, resolveInstanceUrl } from '#lib/server/automation.js';
 import { keyOptional } from '#lib/server/anthropic.js';
@@ -25,18 +24,18 @@ async function context(url: URL, user: App.Locals['user'], t: I18n['t']) {
 	if (!repo.anthropicKeyEnc && !keyOptional(repo)) redirect(303, `${repoHref(repo, 'tab=settings')}#anthropic`);
 
 	const fixture = repo.fullName === DEMO_REPO && devFixtures() ? DEMO_FIXTURE : null;
-	let pr: { title: string; headRef: string; headSha: string | null; url: string } | null = null;
+	let pr: { title: string; headRef: string; headSha: string | null; url: string; body: string } | null = null;
 	let prError: string | null = null;
 	if (fixture) {
 		const p = demoPullRequest();
-		if (p.number === prNumber) pr = { title: p.title, headRef: p.headRef, headSha: null, url: p.url };
+		if (p.number === prNumber) pr = { title: p.title, headRef: p.headRef, headSha: null, url: p.url, body: p.body };
 	} else {
 		const forge = await userForge(user, repo.provider);
 		if (!forge) prError = t('review.prNeedsGithub');
 		else
 			try {
 				const p = await forge.getChange(repo, prNumber);
-				pr = { title: p.title, headRef: p.headRef, headSha: p.headSha ?? null, url: p.url };
+				pr = { title: p.title, headRef: p.headRef, headSha: p.headSha ?? null, url: p.url, body: p.body };
 			} catch (e) {
 				prError = forgeErrorMessage(e, repo.provider);
 			}
@@ -48,13 +47,16 @@ async function context(url: URL, user: App.Locals['user'], t: I18n['t']) {
 async function previousOf(repoId: number, prNumber: number) {
 	const prev = await previousReviewOf(db(), repoId, prNumber);
 	if (!prev?.report) return null;
-	const dismissed = (await dismissedFindingIds(db(), [prev.id])).get(prev.id) ?? [];
+	const [dismissedOf, testsOf] = await Promise.all([dismissedFindingIds(db(), [prev.id]), testResultsByReview(db(), [prev.id])]);
+	const dismissed = dismissedOf.get(prev.id) ?? [];
 	return {
 		id: prev.id,
 		createdAt: prev.createdAt,
-		verdict: verdict(prev.report, prev.report.request.strictness, dismissed),
+		verdict: withTests(verdict(prev.report, prev.report.request.strictness, dismissed), testsOf.get(prev.id), prev.report.status),
 		openFindings: prev.report.findings.filter((f) => !dismissed.includes(f.id)).length,
-		criteria: prev.report.acceptanceCriteria.map((a) => criterionText(a.criterion)),
+		unchecked: uncheckedCriteria(prev.report).unchecked,
+		criteria: prev.report.acceptanceCriteria.map((a) => ({ text: criterionText(a.criterion), status: a.status })),
+		request: prev.report.request,
 		headSha: prev.headSha ?? prev.report.pr.headSha ?? null
 	};
 }
@@ -82,46 +84,56 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const { repo, roles, prNumber, pr, prError } = ctx;
 	const instance = await suggestedInstance(ctx, locals.user, t);
 	const [tests, previous] = await Promise.all([listTestScripts(db(), repo.id).then((all) => all.filter((t) => t.runInReviews)), previousOf(repo.id, prNumber)]);
+	const checklist = pr ? parseChecklist(pr.body) : null;
 	return {
 		budgetBlocked: await budgetBlocks(repo, t),
 		previous,
+		/** Only the criteria the previous review left unchecked (link "?continue=1"). */
+		continueRun: url.searchParams.get('continue') === '1' && (previous?.unchecked ?? 0) > 0,
+		checklist,
 		reviewTests: tests.map((t) => t.name),
 		repo: repo.fullName,
 		repoPath: repoPath(repo),
 		prNumber,
-		pr,
+		pr: pr && { title: pr.title, headRef: pr.headRef, headSha: pr.headSha, url: pr.url },
 		prError,
-		roles: roles.map((r) => ({ name: r.name, description: r.description })),
+		roles: roles.map((r) => ({ name: r.name, description: r.description, hosts: r.hosts ?? [] })),
 		defaultInstanceUrl: instance.url,
 		instanceSource: instance.source,
 		instanceNote: instance.note ?? null
 	};
 };
 
-/** The criteria from the form: one per field, empty ones dropped; none means the agent derives them itself. */
+/** The criteria from the form: one per field with its line breaks, empty ones dropped; none means Claudio finds them itself. */
 function criteriaOf(f: FormData): string[] | undefined {
 	const list = f
 		.getAll('criteria')
-		.map((v) => String(v).replace(/\s+/g, ' ').trim())
-		.filter(Boolean)
-		.slice(0, 40);
+		.map((v) => String(v).replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').trim())
+		.filter(Boolean);
 	return list.length ? list : undefined;
 }
 
 export const actions: Actions = {
 	default: async ({ url, request, locals }) => {
 		const { t } = serverI18n(locals.locale, parseRepoPath(url.searchParams.get('repo') ?? '')?.provider ?? accountProvider(locals.user));
-		const { repo, prNumber, pr, fixture } = await context(url, locals.user, t);
+		const { repo, roles, prNumber, pr, fixture } = await context(url, locals.user, t);
 		if (!pr) return fail(400, { error: t('review.prLoadFailed') });
 		const blocked = await budgetBlocks(repo, t);
 		if (blocked) return fail(400, { error: blocked });
 		const f = await request.formData();
+		const instanceUrl = String(f.get('instanceUrl') ?? '').trim();
+		const chosen = f.getAll('roles').map(String);
+		if (URL.canParse(instanceUrl)) {
+			const fitting = roles.filter((r) => roleFitsInstance(r, instanceUrl)).map((r) => r.name);
+			if (!fitting.length) return fail(400, { error: t('review.noFittingRole') });
+			if (chosen.some((name) => !fitting.includes(name))) return fail(400, { error: t('review.rolesDoNotFit') });
+		}
 		const parsed = ReviewRequestSchema.safeParse({
 			repo: repo.fullName,
 			provider: repo.provider,
 			pr: prNumber,
-			instanceUrl: String(f.get('instanceUrl') ?? '').trim(),
-			roles: f.getAll('roles').map(String),
+			instanceUrl,
+			roles: chosen,
 			driver: 'playwright',
 			budget: f.get('budget'),
 			verbosity: f.get('verbosity'),
@@ -131,8 +143,14 @@ export const actions: Actions = {
 			cloneRepo: !fixture,
 			extraInstructions: String(f.get('extraInstructions') ?? '').trim() || undefined,
 			criteria: criteriaOf(f),
+			// Sent even when empty: the prerequisites of the checklist must not come back when a person removed them.
+			setup: String(f.get('setup') ?? '').trim(),
+			scope: f.get('scope') ?? undefined,
+			unattended: f.get('unattended') === 'on',
+			laterState: f.get('laterState') === 'on',
 			viewports: viewportsOf(f),
 			followUpOf: f.get('followUp') === 'on' ? (await previousOf(repo.id, prNumber))?.id : undefined,
+			followUpMode: f.get('followUpMode') ?? undefined,
 			// Regression tests run against the same instance; the worker picks them after the checkout.
 			regressionTests: f.get('regressionTests') ?? 'none'
 		});

@@ -1,4 +1,4 @@
-import { AnalysisRequestSchema, ReviewRequestSchema, changeRef, envMatches, renderCommitStatus } from '@claudio/core';
+import { AnalysisRequestSchema, changeRef, envMatches, renderCommitStatus } from '@claudio/core';
 import {
 	createAnalysis,
 	createReview,
@@ -9,10 +9,10 @@ import {
 	tokenFor,
 	notify,
 	previousReviewOf,
-	type AutoReviewDefaults,
 	type Repo
 } from '@claudio/db';
 import { botForge, decideTrigger, forgeFor, gitlabBotUsername, renderInstanceUrl, type AutomationSettings, type Forge, type TriggerDecision } from '@claudio/forge';
+import { DEFAULT_AUTO_REVIEW, autoReviewRequest } from '#lib/auto-review.js';
 import { DEFAULT_LOCALE, isLocale, serverI18n, type Locale } from '#lib/i18n/index.js';
 import { keyOptional } from './anthropic.js';
 import { budgetBlocks } from './runs.js';
@@ -29,17 +29,6 @@ export const DEFAULT_AUTOMATION: AutomationSettings = {
 	analyzeOnMerge: false,
 	commitStatus: true,
 	deploymentEnvironment: ''
-};
-
-export const DEFAULT_AUTO_REVIEW: AutoReviewDefaults = {
-	roles: [],
-	budget: 'standard',
-	strictness: 'normal',
-	postComment: true,
-	runTests: true,
-	testSelection: 'affected',
-	followUp: true,
-	viewports: ['desktop']
 };
 
 export type EventResult = {
@@ -109,6 +98,12 @@ async function handleDecision(repo: Repo, settings: AutomationSettings, decision
 	const bot = fixture ? null : await botForge(repo).catch(() => null);
 	const forge = bot ?? (token && !fixture ? forgeFor(repo.provider, token) : null);
 
+	// A comment can come from anyone who can read the repository, and a run costs money and logs in with its roles.
+	if (decision.kind === 'review' && decision.trigger === 'comment' && !fixture) {
+		const level = decision.author && (await forge?.getUserAccessLevel(repo, decision.author).catch(() => null));
+		if (level !== 'write' && level !== 'admin') return { action: 'ignored', reason: 'the author of the comment has no write access' };
+	}
+
 	// Every model call of this repo runs on its own key; without one, nothing starts.
 	if (!repo.anthropicKeyEnc && !keyOptional(repo)) {
 		if (forge && decision.kind === 'review' && decision.trigger === 'comment') {
@@ -120,8 +115,7 @@ async function handleDecision(repo: Repo, settings: AutomationSettings, decision
 	if (decision.kind === 'analysis') {
 		if (!repo.defaultInstanceUrl) return { action: 'ignored', reason: 'no default instance URL for the analysis' };
 		if ((await listAnalyses(db(), { repoId: repo.id, activeOnly: true })).length > 0) return { action: 'ignored', reason: 'an analysis is already running' };
-		const roles = (await listRoles(db(), repo.id)).map((r) => r.name);
-		const request = AnalysisRequestSchema.parse({ repo: repo.fullName, provider: repo.provider, branch: decision.branch, instanceUrl: repo.defaultInstanceUrl, roles, budget: 'quick' });
+		const request = AnalysisRequestSchema.parse({ repo: repo.fullName, provider: repo.provider, branch: decision.branch, instanceUrl: repo.defaultInstanceUrl, budget: 'quick' });
 		const id = await createAnalysis(db(), { repoId: repo.id, request, fixture, startedBy: userId });
 		return { action: 'analysis', reason: `push to ${decision.branch}`, id };
 	}
@@ -184,6 +178,9 @@ async function handleDecision(repo: Repo, settings: AutomationSettings, decision
 		budget: decision.budget,
 		instanceUrl: resolved.url
 	});
+	if (result.notice && forge && decision.trigger === 'comment') {
+		await forge.postComment(repo, decision.prNumber, t('system.cannotReview', { reason: result.notice })).catch(() => undefined);
+	}
 	if (result.action === 'review' && forge && decision.trigger === 'comment' && decision.commentId) {
 		await forge.reactToComment(repo, decision.prNumber, decision.commentId).catch(() => undefined);
 	}
@@ -239,34 +236,32 @@ async function queueReview(
 		return { action: 'ignored', reason: 'a review of this pull request is already queued or running' };
 	}
 
-	const defaults = { ...DEFAULT_AUTO_REVIEW, ...(repo.autoReview ?? {}) };
-	const roleNames = (await listRoles(db(), repo.id)).map((r) => r.name);
 	// A pull request that was reviewed before gets a re-review: the earlier findings re-checked, only the changes tested.
-	const previous = defaults.followUp ? await previousReviewOf(db(), repo.id, prNumber) : undefined;
-	const parsed = ReviewRequestSchema.safeParse({
+	const previous = (repo.autoReview?.followUp ?? DEFAULT_AUTO_REVIEW.followUp) ? await previousReviewOf(db(), repo.id, prNumber) : undefined;
+	const built = autoReviewRequest({
 		repo: repo.fullName,
 		provider: repo.provider,
-		pr: prNumber,
+		prNumber,
 		instanceUrl,
-		roles: defaults.roles.filter((r) => roleNames.includes(r)),
-		budget: input.budget ?? defaults.budget,
-		strictness: defaults.strictness,
-		postComment: defaults.postComment && !fixture,
 		// The report, the PR comment and the commit status follow the language of the person the run acts for.
 		language: locale,
-		cloneRepo: !fixture,
+		defaults: repo.autoReview,
+		roles: await listRoles(db(), repo.id),
+		budget: input.budget,
 		followUpOf: previous?.id,
-		viewports: defaults.viewports?.length ? defaults.viewports : ['desktop'],
-		// The worker picks the tests after the checkout, when it knows what the change reaches.
-		regressionTests: defaults.runTests ? (defaults.testSelection ?? 'affected') : 'none'
+		demo: Boolean(fixture)
 	});
-	if (!parsed.success) return { action: 'ignored', reason: `invalid review request: ${parsed.error.issues[0]?.message}` };
+	if ('noRole' in built) {
+		const { t } = serverI18n(locale, repo.provider);
+		return { action: 'ignored', reason: 'no role fits this instance', notice: t(built.noRole === 'chosen' ? 'system.noFittingRole' : 'review.noFittingRole') };
+	}
+	if ('invalid' in built) return { action: 'ignored', reason: `invalid review request: ${built.invalid}` };
 
 	const id = await createReview(db(), {
 		repoId: repo.id,
 		prNumber,
 		prTitle: title,
-		request: parsed.data,
+		request: built.request,
 		fixture,
 		startedBy: userId,
 		trigger,

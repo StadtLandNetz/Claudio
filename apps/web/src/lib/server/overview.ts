@@ -1,5 +1,5 @@
 import { blockingFindings } from '@claudio/core';
-import { findingStatuses, listReviewStats, type Repo, type ReviewStatItem } from '@claudio/db';
+import { findingStatuses, listReviewStats, testResultsByReview, type Repo, type ReviewStatItem } from '@claudio/db';
 import { heatmap, pullState, reviewStats, weeklyHistory, type StatReview } from '#lib/overview.js';
 import { swr } from './cache.js';
 import { db } from './db.js';
@@ -14,12 +14,13 @@ export const STATS_DAYS = 90;
 /** A branch without a pull request counts as active when its last commit is this recent. */
 const ACTIVE_BRANCH_DAYS = 60;
 
-async function withRatings(items: ReviewStatItem[]): Promise<StatReview[]> {
-	const statuses = await findingStatuses(db(), items.map((r) => r.id));
+async function withResults(items: ReviewStatItem[]): Promise<StatReview[]> {
+	const ids = items.map((r) => r.id);
+	const [statuses, tests] = await Promise.all([findingStatuses(db(), ids), testResultsByReview(db(), ids)]);
 	return items.map((r) => {
 		const st = statuses.get(r.id) ?? new Map<string, string>();
-		const ids = (status: string) => [...st].filter(([, s]) => s === status).map(([id]) => id);
-		return { ...r, confirmed: ids('confirmed'), dismissed: ids('dismissed') };
+		const rated = (status: string) => [...st].filter(([, s]) => s === status).map(([id]) => id);
+		return { ...r, confirmed: rated('confirmed'), dismissed: rated('dismissed'), tests: tests.get(r.id) ?? [] };
 	});
 }
 
@@ -61,10 +62,10 @@ export async function loadOverview(repo: Repo, forge: Forge | null, isDemo: bool
 			(e) => ({ contributors: [], pending: e instanceof StatsPending, error: errorOf(e, repo) })
 		);
 	})();
-	const historyP = listReviewStats(db(), repo.id, { since: new Date(now.getTime() - HISTORY_WEEKS * 7 * DAY) }).then(withRatings);
+	const historyP = listReviewStats(db(), repo.id, { since: new Date(now.getTime() - HISTORY_WEEKS * 7 * DAY) }).then(withResults);
 
 	const [{ pulls, error: pullsError }, branchData, contributorData, history] = await Promise.all([pullsP, branchesP, contributorsP, historyP]);
-	const ofPulls = await listReviewStats(db(), repo.id, { prNumbers: pulls.map((p) => p.number) }).then(withRatings);
+	const ofPulls = await listReviewStats(db(), repo.id, { prNumbers: pulls.map((p) => p.number) }).then(withResults);
 
 	const open = pulls.map((p) => {
 		const { state, review } = pullState(p, ofPulls.filter((r) => r.prNumber === p.number));

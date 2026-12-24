@@ -52,5 +52,5 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		apiKey
 	});
 	if (result.error && !result.criteria.length) return json({ error: t('review.criteriaFailed', { reason: result.error }) }, { status: 502 });
-	return json({ criteria: result.criteria, remarks: result.remarks, costUsd: result.costUsd });
+	return json({ criteria: result.criteria, remarks: result.remarks, cut: result.cut, costUsd: result.costUsd });
 };

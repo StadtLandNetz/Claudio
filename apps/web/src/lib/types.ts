@@ -10,6 +10,8 @@ export type ReviewSummary = {
 	status: string;
 	verdict: Verdict | null;
 	acPassed: number;
+	/** Blocked or not testable: criteria without a result. */
+	acUnchecked: number;
 	acTotal: number;
 	findings: number;
 	testsPassed: number;
